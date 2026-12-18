@@ -17,6 +17,9 @@ pub struct ConstSlicerParams {
 
 impl ConstSlicerParams {
     pub fn from_raw(pitch: usize, expr: Option<&str>) -> Result<Self> {
+        if pitch == 0 {
+            return Err(anyhow!("slice width must be > 0"));
+        }
         let pitch = pitch as isize;
 
         // parse mapper (if it results in an empty slice it's an error)
@@ -87,6 +90,8 @@ fn test_const_slicer_params() {
     // clips
     test!(16, Some("s..e - 4"), ((0, -11), 16, 12));
     test!(16, Some("s + 4..e"), ((4, -11), 16, 12));
+
+    assert!(ConstSlicerParams::from_raw(0, None).is_err());
 
     // FIXME: we need another parameter to handle tail clipping properly
 }
