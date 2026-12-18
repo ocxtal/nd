@@ -87,9 +87,9 @@ pub struct TextStream {
 
 impl TextStream {
     pub fn new(src: Box<dyn ByteStream>, align: usize, filler: u8, format: &InoutFormat) -> Self {
-        // read the first line
-        let mut line = TextFeeder::new(src, format);
-        line.fill_buf().unwrap();
+        // the first line is read in the first `fill_buf` call, as an empty record at offset 0,
+        // so that a parse error is reported as an error, not a panic
+        let line = TextFeeder::new(src, format);
 
         TextStream {
             line,
@@ -203,6 +203,13 @@ mod tests {
     test_gapless!(test_gapless_text_random_len, test_stream_random_len);
     test_gapless!(test_gapless_text_random_consume, test_stream_random_consume);
     test_gapless!(test_gapless_text_all_at_once, test_stream_all_at_once);
+
+    #[test]
+    fn test_text_malformed_first_record() {
+        let src = Box::new(MockSource::new(b"zzzz 03 | 01 02 03\n"));
+        let mut src = TextStream::new(src, 1, 0, &InoutFormat::from_str("xxx").unwrap());
+        assert!(src.fill_buf(1).is_err());
+    }
 
     #[test]
     fn test_text_overlap() {

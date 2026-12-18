@@ -330,10 +330,13 @@ impl Pipeline {
     }
 
     fn build_parser(&self, source: Box<dyn Read + Send>) -> Box<dyn ByteStream> {
-        let source = Box::new(RawStream::new(source, self.word_size, self.filler));
         if self.in_format.is_binary() {
-            source
-        } else if self.in_format.is_gapless() {
+            return Box::new(RawStream::new(source, self.word_size, self.filler));
+        }
+
+        // text input must not be padded; the parsed stream is aligned instead
+        let source = Box::new(RawStream::new(source, 1, self.filler));
+        if self.in_format.is_gapless() {
             Box::new(GaplessTextStream::new(source, self.word_size, self.filler, &self.in_format))
         } else {
             Box::new(TextStream::new(source, self.word_size, self.filler, &self.in_format))
@@ -523,6 +526,22 @@ mod tests {
             "nd --out-format=b --in-format=x --filler=0x0a",
             [b"0004 0004 | 31 32 33 34\n000a 0000 | 61 62 63".as_slice()],
             b"\n\n\n\n1234\n\nabc"
+        );
+
+        test!(
+            "nd --out-format=b --in-format=x --cat=4",
+            [b"0001 0002 | 31 32\n".as_slice(), b"0000 0001 | 61\n".as_slice()],
+            b"\x0012\x00a\x00\x00\x00"
+        );
+        test!(
+            "nd --out-format=b --in-format=nnx --cat=7 --filler=0x0a",
+            [b"0001 0002 | 31 32\n".as_slice(), b"0000 0001 | 61\n".as_slice()],
+            b"12\n\n\n\n\na\n\n\n\n\n\n"
+        );
+        test!(
+            "nd --out-format=b --in-format=x --zip=2",
+            [b"0000 0004 | 31 32 33 34\n".as_slice(), b"0000 0002 | 61 62 \n".as_slice()],
+            b"12ab"
         );
     }
 }
