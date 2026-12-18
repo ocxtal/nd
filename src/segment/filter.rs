@@ -290,6 +290,8 @@ mod tests {
                     &bind!("s..s + 3, e - 2..e"),
                     &[(3..5).into(), (7..9).into(), (11..13).into(), (15..17).into()],
                 );
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s"), &[]);
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s, s + 1..s + 2"), &[(7..9).into()]);
             }
         };
     }

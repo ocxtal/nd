@@ -241,6 +241,8 @@ mod tests {
                     &[(3..11).into(), (10..16).into()],
                 );
                 $inner(b"abcdefghijklmnopqrstu", &bind!("s..s + 23, e - 28..e"), &[(0..21).into()]);
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s"), &[]);
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s, s + 1..s + 3"), &[(1..3).into()]);
             }
         };
     }
