@@ -21,7 +21,9 @@ pub enum ColumnFormat {
 
 impl ColumnFormat {
     fn from_str(s: &str) -> Result<Self> {
-        assert!(!s.is_empty());
+        if s.is_empty() {
+            return Err(anyhow!("empty column format specifier"));
+        }
 
         let b = s.as_bytes();
         match (b[0], b.len() > 1) {
@@ -94,6 +96,25 @@ impl InoutFormat {
 
     pub fn is_binary(&self) -> bool {
         self.is_gapless() && self.body == ColumnFormat::Binary
+    }
+
+    pub fn is_parsable(&self) -> bool {
+        use ColumnFormat::*;
+
+        let is_header_parsable = |x: &ColumnFormat| matches!(x, None | Decimal | Hexadecimal);
+        let is_body_parsable = |x: &ColumnFormat| matches!(x, None | Hexadecimal);
+
+        self.is_binary() || (is_header_parsable(&self.offset) && is_header_parsable(&self.span) && is_body_parsable(&self.body))
+    }
+
+    pub fn is_formattable(&self) -> bool {
+        use ColumnFormat::*;
+
+        self.is_binary()
+            || matches!(
+                (&self.offset, &self.span, &self.body),
+                (Hexadecimal, Hexadecimal, Hexadecimal) | (None, None, Hexadecimal) | (Decimal, Decimal, Hexadecimal)
+            )
     }
 }
 
