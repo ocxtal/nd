@@ -145,12 +145,16 @@ where
     Some(Op(first))
 }
 
-fn parse_char(c: char) -> Option<(bool, i64)> {
+fn parse_char(c: char, num_base: i64) -> Option<(bool, i64)> {
     if c == '_' {
         return Some((true, 0));
     }
     if c.is_ascii_digit() {
         return Some((false, (c as i64) - ('0' as i64)));
+    }
+    // alphabets are digits only in hexadecimal numbers; otherwise they are suffixes (e.g., "E" and "Ei")
+    if num_base != 16 {
+        return None;
     }
     if ('a'..='f').contains(&c) {
         return Some((false, (c as i64) - ('a' as i64) + 10));
@@ -217,11 +221,11 @@ where
         i += 1;
     };
 
-    let (skip, digit) = parse_char(first)?;
+    let (skip, digit) = parse_char(first, num_base)?;
     push_skip_mask(skip);
     push_digit(digit);
 
-    while let Some((skip, digit)) = parse_char(*it.peek().unwrap_or(&'\n')) {
+    while let Some((skip, digit)) = parse_char(*it.peek().unwrap_or(&'\n'), num_base) {
         push_skip_mask(skip);
         if !skip {
             push_digit(digit);
@@ -246,7 +250,7 @@ where
         Some(&x) if tolower(x) == 'm' => parse_prefix(2, it)?,
         Some(&x) if tolower(x) == 'g' => parse_prefix(3, it)?,
         Some(&x) if tolower(x) == 't' => parse_prefix(4, it)?,
-        Some(&x) if tolower(x) == 'e' => parse_prefix(5, it)?,
+        Some(&x) if tolower(x) == 'e' => parse_prefix(6, it)?, // exa (10^18 or 2^60)
         _ => 1,
     };
 
@@ -1366,6 +1370,24 @@ fn test_parse_int() {
     assert_eq!(parse_int("1g").unwrap(), 1000 * 1000 * 1000);
     assert_eq!(parse_int("4ki").unwrap(), 4096);
     assert_eq!(parse_int("-3k").unwrap(), -3000);
+
+    assert_eq!(parse_int("1T").unwrap(), 1000i64.pow(4));
+    assert_eq!(parse_int("1Ti").unwrap(), 1i64 << 40);
+    assert_eq!(parse_int("1E").unwrap(), 1000i64.pow(6));
+    assert_eq!(parse_int("1e").unwrap(), 1000i64.pow(6));
+    assert_eq!(parse_int("2Ei").unwrap(), 2i64 << 60);
+    assert_eq!(parse_int("2ei").unwrap(), 2i64 << 60);
+    assert_eq!(parse_int("0d1E").unwrap(), 1000i64.pow(6));
+    assert_eq!(parse_int("01E").unwrap(), 1000i64.pow(6));
+    assert_eq!(parse_int("0b1Ei").unwrap(), 1i64 << 60);
+    assert_eq!(parse_int("1E + 1").unwrap(), 1000i64.pow(6) + 1);
+    assert_eq!(parse_int("0xE").unwrap(), 0xe);
+    assert_eq!(parse_int("0x1e").unwrap(), 0x1e);
+    assert_eq!(parse_int("0x1E").unwrap(), 0x1e);
+    assert_eq!(parse_int("0xEk").unwrap(), 0xe * 1000);
+    assert!(parse_int("1a").is_err());
+    assert!(parse_int("1f").is_err());
+    assert!(parse_int("0b1a").is_err());
 
     assert_eq!(parse_int("0+1").unwrap(), 1);
     assert_eq!(parse_int("4 - 3").unwrap(), 1);
