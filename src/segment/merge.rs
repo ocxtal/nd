@@ -138,7 +138,7 @@ impl MergeStream {
             self.max_consume = bytes;
             return;
         }
-        if max_consume <= self.acc.furthest_margable_pos() {
+        if self.acc.count > 0 && max_consume <= self.acc.furthest_margable_pos() {
             self.max_consume = self.acc.start;
             return;
         }
