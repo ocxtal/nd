@@ -384,7 +384,9 @@ impl Pipeline {
                     (cache, NodeInstance::Segment(next))
                 }
                 (Slice(exprs), NodeInstance::Byte(prev)) => {
-                    let next = Box::new(RangeSlicer::new(prev, exprs)?);
+                    // --invert, --extend, and --patch-back need the stream up to the actual end
+                    let stop_early = !self.nodes.iter().any(|x| matches!(x, Bridge(_) | Extend(_) | PatchBack(_)));
+                    let next = Box::new(RangeSlicer::new(prev, exprs, stop_early)?);
                     (cache, NodeInstance::Segment(next))
                 }
                 (Guide(file), NodeInstance::Byte(prev)) => {
@@ -523,6 +525,18 @@ mod tests {
             "nd --out-format=b --in-format=x --filler=0x0a",
             [b"0004 0004 | 31 32 33 34\n000a 0000 | 61 62 63".as_slice()],
             b"\n\n\n\n1234\n\nabc"
+        );
+
+        test!("nd --out-format=b --slice=2..4", [b"0123456789".as_slice()], b"23");
+        test!(
+            "nd --out-format=b --slice=2..4 --invert=s..e",
+            [b"0123456789".as_slice()],
+            b"01456789"
+        );
+        test!(
+            "nd --out-format=b --slice=2..4 --extend=s..e+3",
+            [b"0123456789".as_slice()],
+            b"23456"
         );
     }
 }
