@@ -5,37 +5,56 @@ use crate::byte::ByteStream;
 use crate::filluninit::FillUninit;
 use crate::params::BLOCK_SIZE;
 use crate::streambuf::StreamBuf;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use tempfile::SpooledTempFile;
 
-struct TempFile {
-    clear_eof: bool, // semaphore with a saturation counter
+struct CacheState {
     file: SpooledTempFile,
+    written: usize,
+    closed: bool,                      // set when the writer (TeeStream) is dropped
+    rest: Option<Box<dyn ByteStream>>, // the source handed over from the writer on drop
+}
+
+struct Cache {
+    state: Mutex<CacheState>,
+    cond: Condvar,
+}
+
+impl Cache {
+    fn lock(&self) -> MutexGuard<'_, CacheState> {
+        // the state is kept consistent even if the other side panicked
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 pub struct TeeStream {
-    src: Box<dyn ByteStream>,
-    cache: Arc<Mutex<TempFile>>,
+    src: Option<Box<dyn ByteStream>>,
+    cache: Arc<Cache>,
 }
 
 pub struct TeeStreamReader {
-    cache: Arc<Mutex<TempFile>>,
+    cache: Arc<Cache>,
     buf: StreamBuf,
     offset: usize,
 }
 
 impl TeeStream {
     pub fn new(src: Box<dyn ByteStream>) -> Self {
-        let tempfile = TempFile {
-            clear_eof: false,
+        let state = CacheState {
             file: SpooledTempFile::new(128 * BLOCK_SIZE),
+            written: 0,
+            closed: false,
+            rest: None,
         };
 
         TeeStream {
-            src,
-            cache: Arc::new(Mutex::new(tempfile)),
+            src: Some(src),
+            cache: Arc::new(Cache {
+                state: Mutex::new(state),
+                cond: Condvar::new(),
+            }),
         }
     }
 
@@ -50,48 +69,97 @@ impl TeeStream {
 
 impl ByteStream for TeeStream {
     fn fill_buf(&mut self, request: usize) -> Result<(bool, usize)> {
-        self.src.fill_buf(request)
+        self.src.as_mut().unwrap().fill_buf(request)
     }
 
     fn as_slice(&self) -> &[u8] {
-        self.src.as_slice()
+        self.src.as_ref().unwrap().as_slice()
     }
 
     fn consume(&mut self, bytes: usize) {
-        let stream = self.src.as_slice();
+        let src = self.src.as_mut().unwrap();
+        let stream = src.as_slice();
         debug_assert!(stream.len() >= bytes);
 
-        match self.cache.lock() {
-            Ok(mut cache) => {
-                cache.file.write_all(&stream[..bytes]).unwrap();
-                cache.clear_eof = true; // increment semaphore
-            }
-            _ => panic!("failed to lock cache."),
-        }
+        {
+            let mut cache = self.cache.lock();
 
-        self.src.consume(bytes);
+            // the reader moves the shared cursor; always append at the tail
+            cache.file.seek(SeekFrom::End(0)).unwrap();
+            cache.file.write_all(&stream[..bytes]).unwrap();
+            cache.written += bytes;
+        }
+        self.cache.cond.notify_all();
+
+        src.consume(bytes);
+    }
+}
+
+impl Drop for TeeStream {
+    fn drop(&mut self) {
+        // the downstream may stop before the end of the source (e.g. `--slice 0..4`);
+        // hand the unconsumed part of the source over to the reader
+        {
+            let mut cache = self.cache.lock();
+            cache.rest = self.src.take();
+            cache.closed = true;
+        }
+        self.cache.cond.notify_all();
     }
 }
 
 impl ByteStream for TeeStreamReader {
     fn fill_buf(&mut self, request: usize) -> Result<(bool, usize)> {
-        match self.cache.lock() {
-            Ok(mut cache) => {
-                if cache.clear_eof {
-                    self.buf.clear_eof();
-                    cache.clear_eof = false; // decrement semaphore
+        // catching up with the writer is not EOF. we block until the writer appends more or is
+        // dropped, but only when we have nothing to return; otherwise we return what we have
+        // (blocking there may deadlock the patch-back drain).
+        let mut has_data = self.buf.len() > 0;
+        let mut caught_up = false;
+
+        let (is_eof, len) = self.buf.fill_buf(request, |_, buf| {
+            let mut cache = self.cache.lock();
+
+            while self.offset >= cache.written && !cache.closed {
+                if has_data {
+                    // pretend EOF to break the fill loop; cleared below
+                    caught_up = true;
+                    return Ok(true);
                 }
-                self.buf.fill_buf(request, |_, buf| {
-                    cache.file.seek(SeekFrom::Start(self.offset as u64)).unwrap();
-
-                    let len = buf.fill_uninit(BLOCK_SIZE, |buf| Ok(cache.file.read(buf)?))?;
-                    self.offset += len;
-
-                    Ok(len == 0)
-                })
+                cache = self.cache.cond.wait(cache).unwrap_or_else(|e| e.into_inner());
             }
-            _ => panic!("failed to lock cache."),
+
+            if self.offset < cache.written {
+                let len = std::cmp::min(cache.written - self.offset, BLOCK_SIZE);
+                cache.file.seek(SeekFrom::Start(self.offset as u64))?;
+
+                let len = buf.fill_uninit(len, |buf| Ok(cache.file.read(buf)?))?;
+                if len == 0 {
+                    return Err(anyhow!("failed to read the cached stream."));
+                }
+                self.offset += len;
+                has_data = true;
+                return Ok(false);
+            }
+
+            // the writer is gone and the cache is exhausted; forward the rest of the source
+            let rest = match cache.rest.as_mut() {
+                Some(rest) => rest,
+                None => return Ok(true),
+            };
+            let (is_eof, len) = rest.fill_buf(BLOCK_SIZE)?;
+            buf.extend_from_slice(&rest.as_slice()[..len]);
+            rest.consume(len);
+            self.offset += len;
+            has_data = has_data || len > 0;
+
+            Ok(is_eof)
+        })?;
+
+        if caught_up {
+            self.buf.clear_eof();
+            return Ok((false, len));
         }
+        Ok((is_eof, len))
     }
 
     fn as_slice(&self) -> &[u8] {
@@ -124,6 +192,21 @@ mod tests {
     test_through!(test_tee_through_random_consume, test_stream_random_consume);
     test_through!(test_tee_through_all_at_once, test_stream_all_at_once);
 
+    fn forward(stream: &mut TeeStream, len: usize) -> usize {
+        let mut rng = rand::thread_rng();
+        let mut offset = 0;
+        while offset < len {
+            let (is_eof, bytes) = stream.fill_buf(1).unwrap();
+            if is_eof && bytes == 0 {
+                break;
+            }
+            let bytes = rng.gen_range(1..=bytes);
+            stream.consume(bytes);
+            offset += bytes;
+        }
+        offset
+    }
+
     macro_rules! test_cache_all {
         ( $name: ident, $inner: ident ) => {
             #[test]
@@ -132,15 +215,11 @@ mod tests {
                 let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
 
                 let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
-                loop {
-                    let (is_eof, len) = stream.fill_buf(1).unwrap();
-                    if is_eof && len == 0 {
-                        break;
-                    }
-                    stream.consume(rng.gen_range(1..=len));
-                }
+                forward(&mut stream, usize::MAX);
 
-                $inner(stream.spawn_reader(), &pattern);
+                let reader = stream.spawn_reader();
+                drop(stream);
+                $inner(reader, &pattern);
             }
         };
     }
@@ -149,37 +228,88 @@ mod tests {
     test_cache_all!(test_tee_reader_random_consume, test_stream_random_consume);
     test_cache_all!(test_tee_reader_all_at_once, test_stream_all_at_once);
 
-    macro_rules! test_cache_incremental {
+    macro_rules! test_cache_partial {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
                 let mut rng = rand::thread_rng();
                 let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
 
-                let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
-                let mut reader = stream.spawn_reader();
-                let mut offset = 0;
+                for len in [0, 1, 100, 3 * BLOCK_SIZE, 10000] {
+                    let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
+                    forward(&mut stream, len);
 
-                while offset < pattern.len() {
-                    let base = offset;
-                    let tail = rng.gen_range(base + 1..=std::cmp::min(pattern.len(), base + 1024));
-
-                    while offset < tail {
-                        let (_, len) = stream.fill_buf(1).unwrap();
-                        offset += len;
-                        stream.consume(len);
-                    }
-
-                    reader = $inner(reader, &pattern[base..offset]);
+                    let reader = stream.spawn_reader();
+                    drop(stream);
+                    $inner(reader, &pattern);
                 }
-                assert_eq!(offset, pattern.len());
             }
         };
     }
 
-    test_cache_incremental!(test_tee_reader_incremental_random_len, test_stream_random_len);
-    test_cache_incremental!(test_tee_reader_incremental_random_consume, test_stream_random_consume);
-    test_cache_incremental!(test_tee_reader_incremental_all_at_once, test_stream_all_at_once);
+    test_cache_partial!(test_tee_reader_partial_random_len, test_stream_random_len);
+    test_cache_partial!(test_tee_reader_partial_random_consume, test_stream_random_consume);
+    test_cache_partial!(test_tee_reader_partial_all_at_once, test_stream_all_at_once);
+
+    #[test]
+    fn test_tee_reader_interleaved() {
+        let mut rng = rand::thread_rng();
+        let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+
+        let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
+        let mut reader = stream.spawn_reader();
+
+        let mut v = Vec::new();
+        for _ in 0..20 {
+            forward(&mut stream, 4 * BLOCK_SIZE);
+
+            let (is_eof, len) = reader.fill_buf(1).unwrap();
+            assert!(!is_eof);
+
+            let len = std::cmp::min(len, BLOCK_SIZE / 2);
+            v.extend_from_slice(&reader.as_slice()[..len]);
+            reader.consume(len);
+        }
+        drop(stream);
+
+        let offset = v.len();
+        assert_eq!(&v, &pattern[..offset]);
+        test_stream_random_len(reader, &pattern[offset..]);
+    }
+
+    macro_rules! test_cache_threaded {
+        ( $name: ident, $inner: ident ) => {
+            #[test]
+            fn $name() {
+                let mut rng = rand::thread_rng();
+                let pattern = (0..256 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+
+                let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
+                let reader = stream.spawn_reader();
+
+                let thread = std::thread::spawn(move || {
+                    let mut rng = rand::thread_rng();
+                    loop {
+                        let (is_eof, len) = stream.fill_buf(1).unwrap();
+                        if is_eof && len == 0 {
+                            break;
+                        }
+                        stream.consume(rng.gen_range(1..=len));
+                        if rng.gen_range(0..64) == 0 {
+                            std::thread::yield_now();
+                        }
+                    }
+                });
+
+                $inner(reader, &pattern);
+                thread.join().unwrap();
+            }
+        };
+    }
+
+    test_cache_threaded!(test_tee_reader_threaded_random_len, test_stream_random_len);
+    test_cache_threaded!(test_tee_reader_threaded_random_consume, test_stream_random_consume);
+    test_cache_threaded!(test_tee_reader_threaded_all_at_once, test_stream_all_at_once);
 }
 
 // end of tee.rs
