@@ -60,12 +60,10 @@ impl SpanFetcher {
     fn get_next_span(&self, skip: usize, src: &mut Box<dyn ByteStream>) -> usize {
         let getter = |id: usize, val: i64| -> i64 { Self::get_array_element(skip, id, val, src) };
 
-        let val = self.rpn.evaluate(getter);
-        if val.is_err() {
-            panic!("failed on evaluating expression: {:?}", &self.expr);
-        }
-
-        let val = val.unwrap();
+        let val = match self.rpn.evaluate(getter) {
+            Ok(val) => val,
+            Err(e) => panic!("failed on evaluating expression: {:?} ({})", &self.expr, e),
+        };
         if val <= 0 {
             panic!(
                 "slice span being non-positive on evaluating expression: {:?} (got: {}).",
