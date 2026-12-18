@@ -33,7 +33,7 @@ use crate::params::MARGIN_SIZE;
 #[cfg(test)]
 use rand::Rng;
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Segment {
     pub pos: usize,
     pub len: usize,
