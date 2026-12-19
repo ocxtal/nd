@@ -235,14 +235,22 @@ mod tests {
                 let mut rng = rand::rng();
                 let pattern = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
-                for len in [0, 1, 100, 3 * BLOCK_SIZE, 10000] {
-                    let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
-                    forward(&mut stream, len);
+                macro_rules! test_cache_partial_impl {
+                    ( $len: expr ) => {{
+                        let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
+                        forward(&mut stream, $len);
 
-                    let reader = stream.spawn_reader();
-                    drop(stream);
-                    $inner(reader, &pattern);
+                        let reader = stream.spawn_reader();
+                        drop(stream);
+                        $inner(reader, &pattern);
+                    }};
                 }
+
+                test_cache_partial_impl!(0);
+                test_cache_partial_impl!(1);
+                test_cache_partial_impl!(100);
+                test_cache_partial_impl!(3 * BLOCK_SIZE);
+                test_cache_partial_impl!(10000);
             }
         };
     }
