@@ -112,17 +112,17 @@ mod tests {
     use super::GuidedSlicer;
     use crate::byte::tester::*;
     use crate::segment::tester::*;
-    use rand::Rng;
+    use rand::RngExt;
 
     fn gen_guide(max_len: usize, max_count: usize) -> (Vec<u8>, Vec<Segment>) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         let mut offset = 0;
         let mut v = Vec::new();
 
         while v.len() < max_count {
-            let fwd = rng.gen_range(0..std::cmp::min(1024, (max_len + 1) / 2));
-            let len = rng.gen_range(0..std::cmp::min(1024, (max_len + 1) / 2));
+            let fwd = rng.random_range(0..std::cmp::min(1024, (max_len + 1) / 2));
+            let len = rng.random_range(0..std::cmp::min(1024, (max_len + 1) / 2));
 
             offset += fwd;
             if offset >= max_len {
@@ -147,8 +147,8 @@ mod tests {
 
     macro_rules! test_impl {
         ( $inner: ident, $len: expr, $count: expr ) => {
-            let mut rng = rand::thread_rng();
-            let v = (0..$len).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+            let mut rng = rand::rng();
+            let v = (0..$len).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
             let (guide, segments) = gen_guide($len, $count);
 
             let bind = |x: &[u8]| -> Box<dyn SegmentStream> {

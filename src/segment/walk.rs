@@ -62,14 +62,14 @@ impl SpanFetcher {
 
         let val = self.rpn.evaluate(getter);
         if val.is_err() {
-            panic!("failed on evaluating expression: {:?}", &self.expr);
+            panic!("failed on evaluating expression: {:?}", self.expr);
         }
 
         let val = val.unwrap();
         if val <= 0 {
             panic!(
                 "slice span being non-positive on evaluating expression: {:?} (got: {}).",
-                &self.expr, val
+                self.expr, val
             );
         }
         val as usize
@@ -293,7 +293,7 @@ mod tests {
     test!(test_walk_occasional_consume, test_segment_occasional_consume);
 
     fn gen_pattern(n_payloads: usize, max_len: usize, rep: usize) -> (Vec<u8>, Vec<Segment>) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         let mut stream = Vec::new();
         let mut segments = Vec::new();
@@ -305,7 +305,7 @@ mod tests {
         };
 
         for _ in 0..rep {
-            let lengths = (0..n_payloads).map(|_| rng.gen_range(1..=max_len)).collect::<Vec<_>>();
+            let lengths = (0..n_payloads).map(|_| rng.random_range(1..=max_len)).collect::<Vec<_>>();
 
             // collect segments
             push_segment(4 * n_payloads); // header

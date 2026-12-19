@@ -54,7 +54,7 @@ impl PatchFeeder {
             return Err(anyhow!(
                 "patch records must not overlap each other (offset = {}, between {})",
                 offset + span,
-                &self.src.format_cache(true)
+                self.src.format_cache(true)
             ));
         }
         Ok(span)
@@ -70,17 +70,25 @@ pub struct PatchStream {
 }
 
 impl PatchStream {
-    pub fn new(src: Box<dyn ByteStream>, patch: Box<dyn ByteStream>, format: &InoutFormat) -> Self {
+    pub fn new(src: Box<dyn ByteStream>, patch: Box<dyn ByteStream>, format: &InoutFormat) -> Result<Self> {
         let mut patch = PatchFeeder::new(patch, format);
-        patch.fill_buf().unwrap();
+        patch.fill_buf()?;
 
-        PatchStream {
+        Ok(PatchStream {
             src,
             patch,
             buf: StreamBuf::new(),
             skip: 0,
             offset: 0,
+        })
+    }
+
+    // discard the patch records that were not applied (i.e., located after the end of the stream)
+    pub fn skip_remaining_patches(&mut self) -> Result<()> {
+        while self.patch.offset != usize::MAX {
+            self.patch.fill_buf()?;
         }
+        Ok(())
     }
 }
 
@@ -166,7 +174,7 @@ mod tests {
     fn test_patch_overlap() {
         let input = Box::new(MockSource::new([0u8; 256].as_slice()));
         let patch = Box::new(MockSource::new(b"0000 03 | 01 02 03 \n0001 03 | 01 02 03"));
-        let mut src = PatchStream::new(input, patch, &InoutFormat::from_str("xxx").unwrap());
+        let mut src = PatchStream::new(input, patch, &InoutFormat::from_str("xxx").unwrap()).unwrap();
         assert!(src.fill_buf(1).is_err());
     }
 
@@ -174,7 +182,7 @@ mod tests {
         ( $inner: ident, $input: expr, $patch: expr, $expected: expr ) => {{
             let input = Box::new(MockSource::new($input.as_slice()));
             let patch = Box::new(MockSource::new($patch.as_slice()));
-            let src = PatchStream::new(input, patch, &InoutFormat::from_str("xxx").unwrap());
+            let src = PatchStream::new(input, patch, &InoutFormat::from_str("xxx").unwrap()).unwrap();
             $inner(src, $expected.as_slice());
         }};
     }
