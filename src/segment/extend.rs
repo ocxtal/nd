@@ -425,8 +425,8 @@ mod tests {
             let pitch = 1000;
             let repeat = 2;
 
-            let mut rng = rand::thread_rng();
-            let v = (0..pitch * repeat).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+            let mut rng = rand::rng();
+            let v = (0..pitch * repeat).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
             let guide = gen_guide($pattern, pitch, repeat);
             let expected = repeat_pattern($merged, pitch, repeat);
