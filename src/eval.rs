@@ -49,21 +49,29 @@ fn is_pow(c: char) -> bool {
     c == '@'
 }
 
+fn precedence(c: char) -> usize {
+    // smaller value binds tighter. follows C except for '@'
+    match c {
+        c if is_muldiv(c) => 1,
+        c if is_addsub(c) => 2,
+        c if is_shift(c) => 3,
+        c if is_pow(c) => 4,
+        c if is_cmp(c) => 5,
+        '&' => 6,
+        '^' => 7,
+        '|' => 8,
+        _ => 0,
+    }
+}
+
 fn latter_precedes(former: &Token, latter: &Token) -> bool {
     match (former, latter) {
         (&Prefix(_), &Op(latter)) => is_pow(latter),
         (&Op(former), &Op(latter)) => {
-            if is_muldiv(former) || is_muldiv(latter) {
-                return !is_muldiv(former);
-            } else if is_addsub(former) || is_addsub(latter) {
-                return !is_addsub(former);
-            } else if is_shift(former) || is_shift(latter) {
-                return !is_shift(former);
-            } else if is_pow(former) || is_pow(latter) {
-                return is_pow(latter);
+            if is_pow(former) && is_pow(latter) {
+                return true; // right-associative
             }
-            debug_assert!(is_cmp(former) && is_cmp(latter));
-            false
+            precedence(latter) < precedence(former)
         }
         _ => true,
     }
@@ -1449,6 +1457,21 @@ fn test_parse_int() {
     assert_eq!(parse_int("3@-2").unwrap(), 0);
     assert_eq!(parse_int("-12@2").unwrap(), -144);
     assert_eq!(parse_int("(-12)@2").unwrap(), 144);
+
+    assert_eq!(parse_int("1 | 2 & 0").unwrap(), 1);
+    assert_eq!(parse_int("2 & 0 | 1").unwrap(), 1);
+    assert_eq!(parse_int("1 ^ 3 & 1").unwrap(), 0);
+    assert_eq!(parse_int("3 & 1 ^ 1").unwrap(), 0);
+    assert_eq!(parse_int("1 | 3 ^ 2").unwrap(), 1);
+    assert_eq!(parse_int("3 ^ 2 | 1").unwrap(), 1);
+    assert_eq!(parse_int("6 & 3 & 1").unwrap(), 0);
+    assert_eq!(parse_int("1 | 2 | 4").unwrap(), 7);
+    assert_eq!(parse_int("1 ^ 3 ^ 7").unwrap(), 5);
+    assert_eq!(parse_int("1 + 2 & 3").unwrap(), 3);
+    assert_eq!(parse_int("3 & 1 + 2").unwrap(), 3);
+    assert_eq!(parse_int("1 << 2 | 1").unwrap(), 5);
+    assert_eq!(parse_int("6 & 4 > 3").unwrap(), 0);
+    assert_eq!(parse_int("4 > 3 | 2").unwrap(), 3);
 
     assert!(parse_int("4 : 3").is_err());
     assert!(parse_int("4 + 3;").is_err());
