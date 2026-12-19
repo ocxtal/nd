@@ -5,7 +5,7 @@ use crate::byte::{ByteStream, PatchStream, RawStream};
 use crate::params::BLOCK_SIZE;
 use crate::segment::SegmentStream;
 use crate::text::{InoutFormat, TextFormatter};
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::thread::JoinHandle;
@@ -15,105 +15,131 @@ struct BashPipe {
 }
 
 struct BashPipeWriter {
-    input: Option<ChildStdin>,
+    input: ChildStdin,
 }
 
 impl BashPipe {
-    fn new(command: &str) -> Self {
+    fn new(command: &str) -> Result<Self> {
         let child = Command::new("bash")
             .args(["-c", command])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap();
-        BashPipe { child }
+            .with_context(|| format!("failed to spawn the patch-back command \"{command}\""))?;
+        Ok(BashPipe { child })
     }
 
-    fn spawn_reader(&mut self) -> RawStream {
-        let output = self.child.stdout.take().unwrap();
-        RawStream::new(Box::new(output), 1, 0)
+    fn spawn_reader(&mut self) -> Result<RawStream> {
+        let output = self
+            .child
+            .stdout
+            .take()
+            .context("failed to take stdout of the patch-back command")?;
+        Ok(RawStream::new(Box::new(output), 1, 0))
     }
 
-    fn spawn_writer(&mut self) -> BashPipeWriter {
-        let input = self.child.stdin.take().unwrap();
-        BashPipeWriter { input: Some(input) }
+    fn spawn_writer(&mut self) -> Result<BashPipeWriter> {
+        let input = self.child.stdin.take().context("failed to take stdin of the patch-back command")?;
+        Ok(BashPipeWriter { input })
     }
 }
 
 impl BashPipeWriter {
-    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.input.as_ref().unwrap().write_all(buf)?;
-        Ok(buf.len())
+    // returns false if the command closed its stdin
+    fn write_all(&mut self, buf: &[u8]) -> Result<bool> {
+        match self.input.write_all(buf) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+fn feed_patch(mut patch: Box<dyn SegmentStream>, formatter: TextFormatter, mut writer: BashPipeWriter) -> Result<()> {
+    let mut buf = Vec::new();
+    let mut offset = 0;
+    let mut skip = 0; // #segments already formatted but not consumed
+
+    loop {
+        let (is_eof, bytes, count, max_consume) = patch.fill_segment_buf()?;
+        if is_eof && bytes == 0 {
+            break;
+        }
+
+        let (stream, segments) = patch.as_slices();
+        formatter.format_segments(offset, stream, &segments[skip..count], &mut buf);
+        skip = count;
+
+        let (bytes, count) = patch.consume(max_consume)?;
+        skip -= count;
+        offset += bytes;
+
+        if buf.len() >= BLOCK_SIZE {
+            if !writer.write_all(&buf)? {
+                return Ok(());
+            }
+            buf.clear();
+        }
     }
 
-    fn close(&mut self) {
-        self.input.take();
-    }
+    writer.write_all(&buf)?;
+    Ok(())
+    // writer is dropped here, closing the stdin of the command
 }
 
 pub struct PatchDrain {
     patch: PatchStream,
-    prev_bytes: usize,
     pipe: BashPipe,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<Result<()>>>,
 }
 
 impl PatchDrain {
-    pub fn new(patch: Box<dyn SegmentStream>, original: Box<dyn ByteStream>, command: &str, format: &InoutFormat) -> Self {
-        let mut pipe = BashPipe::new(command);
-        let mut writer = pipe.spawn_writer();
-        let formatter = TextFormatter::new(format, (0, 0));
+    pub fn new(
+        patch: Box<dyn SegmentStream>,
+        original: Box<dyn ByteStream>,
+        command: &str,
+        out_format: &InoutFormat,
+        patch_format: &InoutFormat,
+    ) -> Result<Self> {
+        let mut pipe = BashPipe::new(command)?;
+        let writer = pipe.spawn_writer()?;
+        let formatter = TextFormatter::new(out_format, (0, 0));
 
-        let thread = std::thread::spawn(move || {
-            let mut patch = patch;
-            let mut buf = Vec::new();
-            let mut offset = 0;
+        let thread = std::thread::spawn(move || feed_patch(patch, formatter, writer));
 
-            loop {
-                let (is_eof, bytes, _, max_consume) = patch.fill_segment_buf().unwrap();
-                if is_eof && bytes == 0 {
-                    break;
-                }
+        let reader = pipe.spawn_reader()?;
+        let patch = PatchStream::new(original, Box::new(reader), patch_format)?;
 
-                let (stream, segments) = patch.as_slices();
-                formatter.format_segments(offset, stream, segments, &mut buf);
-                offset += patch.consume(max_consume).unwrap().0;
-
-                if buf.len() >= BLOCK_SIZE {
-                    writer.write_all(&buf).unwrap();
-                    buf.clear();
-                }
-            }
-
-            writer.write_all(&buf).unwrap();
-            writer.close();
-        });
-
-        let reader = pipe.spawn_reader();
-        let patch = PatchStream::new(original, Box::new(reader), format);
-
-        PatchDrain {
+        Ok(PatchDrain {
             patch,
-            prev_bytes: 0,
             pipe,
             thread: Some(thread),
-        }
+        })
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        let thread = match self.thread.take() {
+            Some(thread) => thread,
+            None => return Ok(()),
+        };
+
+        // read out the rest of the output of the command so that it won't be blocked on writing to its stdout
+        self.patch.skip_remaining_patches()?;
+
+        thread
+            .join()
+            .map_err(|_| anyhow!("the thread feeding the patch-back command panicked"))??;
+        self.pipe.child.wait()?;
+        Ok(())
     }
 }
 
 impl ByteStream for PatchDrain {
     fn fill_buf(&mut self, request: usize) -> Result<(bool, usize)> {
         let (is_eof, bytes) = self.patch.fill_buf(request)?;
-
-        if is_eof && bytes == self.prev_bytes {
-            if let Some(thread) = self.thread.take() {
-                thread.join().unwrap();
-            }
-
-            self.pipe.child.wait().unwrap();
+        if is_eof {
+            self.finish()?;
         }
-
-        self.prev_bytes = bytes;
         Ok((is_eof, bytes))
     }
 
