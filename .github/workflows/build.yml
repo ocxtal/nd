@@ -7,16 +7,16 @@ on:
 
 jobs:
   check-docs:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: "Setup PATH"
         run: echo "PATH=$HOME/.cargo/bin:$PATH" >> $GITHUB_ENV
 
       # checkout repository
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
 
       # restore exec-commands and check-links
-      - uses: actions/cache@v3
+      - uses: actions/cache@v6
         id: cache-check-docs
         with:
           path: |
@@ -30,12 +30,12 @@ jobs:
           rustup set profile minimal
           rustup install stable
           rustup override set stable
-          cargo install cargo-msrv    --git https://github.com/foresterre/cargo-msrv.git
-          cargo install exec-commands --git https://github.com/ocxtal/exec-commands.git
-          cargo install check-links   --git https://github.com/epwalsh/check-links.git
+          cargo install --locked cargo-msrv    --git https://github.com/foresterre/cargo-msrv.git
+          cargo install --locked exec-commands --git https://github.com/ocxtal/exec-commands.git
+          cargo install --locked check-links   --git https://github.com/epwalsh/check-links.git
 
       # check if *.md files have changed from master
-      - uses: dorny/paths-filter@v2
+      - uses: dorny/paths-filter@v4
         id: changes
         with:
           filters: |
@@ -53,12 +53,12 @@ jobs:
       - if: steps.changes.outputs.md == 'true'
         name: "Scan markdown files"
         run: |
-          cargo build
+          cargo build --locked
           exec-commands --diff
           check-links --timeout 20
 
   cargo-test-all:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     strategy:
       matrix:
@@ -77,10 +77,10 @@ jobs:
           echo "target triple: ${{ matrix.toolchain }}-${{ matrix.arch }}-unknown-linux-gnu"
 
       # checkout repository
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
 
       # restore toolchain and previoud build
-      - uses: actions/cache@v3
+      - uses: actions/cache@v6
         id: cache-cargo
         with:
           path: |
@@ -90,7 +90,6 @@ jobs:
             ~/.cargo/git/db/
             ~/.rustup/
             target/
-            grcov
           key: ${{ matrix.toolchain }}-${{ matrix.arch }}-unknown-linux-gnu-${{ hashFiles('**/Cargo.lock') }}
 
       # install toolchain when the cache is not available
@@ -101,16 +100,11 @@ jobs:
           rustup install stable
           rustup target add ${{ matrix.arch }}-unknown-linux-gnu
           rustup toolchain install --target=${{ matrix.arch }}-unknown-linux-gnu ${{ matrix.toolchain }}
-          rustup component add --toolchain ${{ matrix.toolchain }} clippy llvm-tools-preview
-          rustup component add llvm-tools-preview
+          rustup component add --toolchain ${{ matrix.toolchain }} clippy
 
-      - if: steps.cache-cargo.outputs.cache-hit != 'true' && matrix.toolchain == 'stable'
-        name: "Setup profiling tools"
-        run: curl -L https://github.com/mozilla/grcov/releases/download/v0.8.18/grcov-x86_64-unknown-linux-musl.tar.bz2 | tar jxf - > grcov
-
-      # install exec-commands for additional coverage measurement
+      # install exec-commands for checking test.md
       - if: steps.cache-cargo.outputs.cache-hit != 'true' && matrix.arch == 'x86_64' && matrix.toolchain == 'stable'
-        run: cargo install exec-commands --git https://github.com/ocxtal/exec-commands.git
+        run: cargo install --locked exec-commands --git https://github.com/ocxtal/exec-commands.git
 
       # install cross-compiling toolchain for aarch64 targets
       - if: matrix.arch == 'aarch64'
@@ -119,14 +113,10 @@ jobs:
       # target-specific environment variables
       - if: matrix.arch == 'aarch64'
         run: |
-          echo "RUSTFLAGS=-C target-cpu=cortex-x2 -C instrument-coverage" >> $GITHUB_ENV
-          echo "CARGO_INCREMENTAL=0" >> $GITHUB_ENV
-          echo "LLVM_PROFILE_FILE=cargo-test-%p-%m.profraw" >> $GITHUB_ENV
+          echo "RUSTFLAGS=-C target-cpu=cortex-x2" >> $GITHUB_ENV
       - if: matrix.arch == 'x86_64'
         run: |
-          echo "RUSTFLAGS=-C target-cpu=x86-64-v3 -C instrument-coverage" >> $GITHUB_ENV
-          echo "CARGO_INCREMENTAL=0" >> $GITHUB_ENV
-          echo "LLVM_PROFILE_FILE=cargo-test-%p-%m.profraw" >> $GITHUB_ENV
+          echo "RUSTFLAGS=-C target-cpu=x86-64-v3" >> $GITHUB_ENV
 
       # run rustfmt
       - if: matrix.arch == 'x86_64' && matrix.toolchain == 'stable'
@@ -138,63 +128,12 @@ jobs:
       - name: "Run cargo clippy -> cargo test"
         run: |
           rustup default ${{ matrix.toolchain }}
-          cargo clippy --target ${{ matrix.arch }}-unknown-linux-gnu --no-deps -- -D warnings
-          cargo test   --target ${{ matrix.arch }}-unknown-linux-gnu
+          cargo clippy --locked --target ${{ matrix.arch }}-unknown-linux-gnu --no-deps -- -D warnings
+          cargo test   --locked --target ${{ matrix.arch }}-unknown-linux-gnu
 
-      # run additional coverage measurement with exec-commands
+      # run test.md with exec-commands
       - if: matrix.arch == 'x86_64' && matrix.toolchain == 'stable'
-        name: "Run extra coverage measurement"
+        name: "Run test.md"
         run: |
-          cargo build --target ${{ matrix.arch }}-unknown-linux-gnu
+          cargo build --locked --target ${{ matrix.arch }}-unknown-linux-gnu
           exec-commands --diff --ignore-default-config --path target/${{ matrix.arch }}-unknown-linux-gnu/debug --pwd . test.md
-
-      # run coverage measurement postprocess
-      - if: matrix.toolchain == 'stable'
-        run: |
-          ./grcov . --binary-path ./target/${{ matrix.arch }}-unknown-linux-gnu/debug/deps/ -s . -t lcov --branch --ignore-not-existing --ignore "../*" --ignore "/*" -o ${{ matrix.arch }}-${{ matrix.toolchain }}.info
-
-      # update coverage report for merge in the later step
-      - if: matrix.toolchain == 'stable'
-        uses: actions/upload-artifact@v3
-        with:
-          name: ${{ matrix.arch }}-${{ matrix.toolchain }}-coverage-report
-          path: ${{ matrix.arch }}-${{ matrix.toolchain }}.info
-
-  merge-coverage-reports:
-    needs: cargo-test-all
-    runs-on: ubuntu-22.04
-    steps:
-      # checkout repository
-      - uses: actions/checkout@v3
-
-      # download all artifacts
-      - uses: actions/download-artifact@v3
-        with:
-          name: aarch64-stable-coverage-report
-      - uses: actions/download-artifact@v3
-        with:
-          name: x86_64-stable-coverage-report
-
-      # restore grcov
-      - uses: actions/cache@v3
-        id: cache-grcov
-        with:
-          path: grcov
-          key: grcov
-
-      # install exec-commands and check-links in ~/.cargo/bin when the cache is not available
-      - if: steps.cache-grcov.outputs.cache-hit != 'true'
-        name: "Install tools"
-        run: curl -L https://github.com/mozilla/grcov/releases/download/v0.8.18/grcov-x86_64-unknown-linux-musl.tar.bz2 | tar jxf - > grcov
-
-      # merge coverage information
-      - run: |
-          ./grcov . -s . -t lcov --branch --ignore-not-existing --ignore "../*" --ignore "/*" -o coverage.info
-      - uses: codecov/codecov-action@v3
-        with:
-          files: coverage.info
-
-      - uses: actions/upload-artifact@v3
-        with:
-          name: coverage-report
-          path: coverage.info
