@@ -495,10 +495,8 @@ fn is_comm_1(op: char) -> bool {
 }
 
 fn is_comm_2(op1: char, op2: char) -> bool {
-    if is_addsub(op1) && is_addsub(op2) {
-        return true;
-    }
-    is_comm_1(op1) && op1 == op2
+    // the sign-peeling helpers (peel_sign_from_op etc.) support only additions and subtractions
+    is_addsub(op1) && is_addsub(op2)
 }
 
 // fn is_comm_3(op1: char, op2: char, op3: char) -> bool {
@@ -691,16 +689,16 @@ fn sort_tokens(tokens: &mut [(Token, usize)]) -> Option<(bool, usize)> {
                 save_and_flip(tokens, root, Op(op1), llhs);
                 return Some((true, root));
             }
-            if let (Var(x, xc), Var(y, yc)) = (tokens[lhs - 1].0, y) {
+            if let ((Var(x, xc), 0), (Var(y, yc), 0)) = (tokens[lhs - 1], tokens[root - 1]) {
                 if x == y {
-                    // squash the two nodes if they have the same variable id
+                    // squash the two nodes if they have the same (non-array) variable id
                     tokens[lhs - 1].0 = Var(x, apply_op(op2, xc, yc));
                     save_and_flip(tokens, lhs, Op(op1), 2);
                     return Some((false, lhs));
                 }
             }
         }
-        ((x, _), y, Op(op)) if is_comm_1(op) => {
+        ((x, xlhs), y, Op(op)) if is_comm_1(op) => {
             if needs_swap(&x, &y) {
                 // y + x => x + y
                 let (xlen, ylen) = (root - (lhs + 1), lhs + 1);
@@ -710,9 +708,9 @@ fn sort_tokens(tokens: &mut [(Token, usize)]) -> Option<(bool, usize)> {
                 save_and_flip(tokens, root, Op(swap_op_hands(op)), ylen + 1);
                 return Some((false, root));
             }
-            if let (Var(x, xc), Var(y, yc)) = (x, y) {
-                if x == y {
-                    // squash the two nodes if they have the same variable id
+            if let ((Var(x, xc), 0), (Var(y, yc), 0)) = ((x, xlhs), tokens[root - 1]) {
+                if x == y && is_addsub(op) {
+                    // squash the two nodes if they have the same (non-array) variable id
                     tokens[lhs].0 = Var(x, apply_op(op, xc, yc));
                     return Some((false, lhs));
                 }
@@ -763,6 +761,15 @@ fn fold_constants(tokens: &mut [(Token, usize)]) -> Option<usize> {
     }
 }
 
+fn subtree_start(tokens: &[(Token, usize)]) -> usize {
+    // returns the index of the first (leftmost) token of the subtree rooted at the last token
+    let root = tokens.len() - 1;
+    match tokens[root] {
+        (_, 0) => root,
+        (_, lhs) => subtree_start(&tokens[..root - lhs + 1]),
+    }
+}
+
 fn remove_identity(tokens: &mut [(Token, usize)]) -> Option<usize> {
     // after sorting and constant folding, this function removes op-and-constant-rhs pair
     // that doesn't change the value of lhs.
@@ -793,21 +800,21 @@ fn remove_identity(tokens: &mut [(Token, usize)]) -> Option<usize> {
             tokens[lhs].0 = Var(id, apply_prefix('-', c));
             Some(lhs)
         }
-        ((Var(_, 0), _), x, Op(op)) if is_addsub(op) => {
-            // this arm applies to lhs, the special case for the leftmost subtree
+        ((Var(_, 0), _), x @ (Val(_) | Var(_, _)), Op(op)) if is_addsub(op) => {
+            // this arm applies to lhs, the special case for the leftmost subtree.
+            // both lhs and rhs may be array variables with index subtrees; replace
+            // the whole lhs subtree with the rhs subtree.
             let (s, op) = peel_sign_from_op(op);
             let op = fuse_sign2(s, op);
-            match x {
-                Val(x) => {
-                    tokens[lhs].0 = Val(apply_prefix(op, x));
-                    Some(lhs)
-                }
-                Var(id, c) => {
-                    tokens[lhs].0 = Var(id, apply_prefix(op, c));
-                    Some(lhs)
-                }
-                _ => Some(root),
-            }
+            let start = subtree_start(&tokens[..lhs + 1]);
+            tokens.copy_within(lhs + 1..root, start);
+            let root = start + (root - lhs - 2);
+            tokens[root].0 = match x {
+                Val(x) => Val(apply_prefix(op, x)),
+                Var(id, c) => Var(id, apply_prefix(op, c)),
+                _ => unreachable!(),
+            };
+            Some(root)
         }
         _ => Some(root),
     }
@@ -1659,6 +1666,58 @@ fn test_parse_range() {
     assert!(parse_range("-1..0").is_err());
     assert!(parse_range("..-1").is_err());
     assert!(parse_range("3..0").is_err());
+}
+
+#[test]
+fn test_eval_rpn() {
+    let vars: HashMap<&[u8], VarAttr> = [
+        (b"x".as_slice(), VarAttr { is_array: false, id: 0 }),
+        (b"y".as_slice(), VarAttr { is_array: false, id: 1 }),
+        (b"b".as_slice(), VarAttr { is_array: true, id: 2 }),
+    ]
+    .into_iter()
+    .collect();
+    let get = |id: usize, i: i64| match id {
+        0 => 100,
+        1 => 7,
+        _ => [3, 5, 7, 11][i as usize],
+    };
+
+    macro_rules! test {
+        ( $input: expr, $expected: expr ) => {{
+            let rpn = Rpn::new($input, Some(&vars)).unwrap();
+            assert_eq!(rpn.evaluate(get).unwrap(), $expected, "{}", $input);
+        }};
+    }
+
+    // array elements
+    test!("b[0] * 256 + b[1]", 3 * 256 + 5);
+    test!("b[1] - b[0]", 2);
+    test!("b[0] + b[1]", 8);
+    test!("b[1] + b[0]", 8);
+    test!("b[0] + b[1] + b[2]", 15);
+    test!("b[2] + x + b[0] - b[1]", 105);
+    test!("x + b[1] + x - b[1]", 200);
+    test!("b[0] + b[0]", 6);
+    test!("b[0] - b[0]", 0);
+    test!("b[1] * b[0]", 15);
+    test!("b[x - 99] - b[1]", 0);
+
+    // zero coefficients
+    test!("b[0] * 0", 0);
+    test!("b[0] * 0 + 5", 5);
+    test!("5 + 0 * b[1]", 5);
+    test!("0 * b[0] + b[1]", 5);
+    test!("0 * b[0] - b[1 + 1]", -7);
+
+    // non-additive ops
+    test!("x * x", 10000);
+    test!("x * y * x", 70000);
+    test!("2 * x & 3 * x", 200 & 300);
+    test!("2 * x | x", 200 | 100);
+    test!("2 * x ^ x", 200 ^ 100);
+    test!("(x & y) & b[2]", 100 & 7 & 7);
+    test!("(x * 2) * 3", 600);
 }
 
 // end of eval.rs
