@@ -268,6 +268,10 @@ impl Pipeline {
         };
         nodes.push(node);
 
+        if m.inplace && !written_back && m.patch_back.is_none() {
+            return Err(anyhow!("--inplace can't be used with --output to a file."));
+        }
+
         // special handling for input / output formats
         let default_in_signature = "b";
         let default_out_signature = if m.inplace && written_back { "b" } else { "xxx" };
