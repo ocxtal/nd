@@ -180,8 +180,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let pattern = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 $inner(TeeStream::new(Box::new(MockSource::new(&pattern))), &pattern);
             }
@@ -193,14 +193,14 @@ mod tests {
     test_through!(test_tee_through_all_at_once, test_stream_all_at_once);
 
     fn forward(stream: &mut TeeStream, len: usize) -> usize {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let mut offset = 0;
         while offset < len {
             let (is_eof, bytes) = stream.fill_buf(1).unwrap();
             if is_eof && bytes == 0 {
                 break;
             }
-            let bytes = rng.gen_range(1..=bytes);
+            let bytes = rng.random_range(1..=bytes);
             stream.consume(bytes);
             offset += bytes;
         }
@@ -211,8 +211,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let pattern = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
                 forward(&mut stream, usize::MAX);
@@ -232,8 +232,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let pattern = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 for len in [0, 1, 100, 3 * BLOCK_SIZE, 10000] {
                     let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
@@ -253,8 +253,8 @@ mod tests {
 
     #[test]
     fn test_tee_reader_interleaved() {
-        let mut rng = rand::thread_rng();
-        let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+        let mut rng = rand::rng();
+        let pattern = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
         let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
         let mut reader = stream.spawn_reader();
@@ -281,21 +281,21 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let pattern = (0..256 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let pattern = (0..256 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
                 let reader = stream.spawn_reader();
 
                 let thread = std::thread::spawn(move || {
-                    let mut rng = rand::thread_rng();
+                    let mut rng = rand::rng();
                     loop {
                         let (is_eof, len) = stream.fill_buf(1).unwrap();
                         if is_eof && len == 0 {
                             break;
                         }
-                        stream.consume(rng.gen_range(1..=len));
-                        if rng.gen_range(0..64) == 0 {
+                        stream.consume(rng.random_range(1..=len));
+                        if rng.random_range(0..64) == 0 {
                             std::thread::yield_now();
                         }
                     }
