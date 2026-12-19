@@ -68,7 +68,7 @@ impl StreamBuf {
 
         // make the buffer aligned (without tail margin)
         let tail = self.offset + self.buf.len();
-        let rounded = (tail + self.align - 1) / self.align * self.align;
+        let rounded = tail.div_ceil(self.align) * self.align;
         self.buf.resize(rounded - self.offset, self.filler);
     }
 
@@ -149,7 +149,7 @@ impl StreamBuf {
         // if `consume` is called `amount == 0`, it regards the caller needs
         // more stream to forward its state.
         if amount == 0 {
-            self.target_len = (self.len + (self.len + 1) / 2).next_power_of_two();
+            self.target_len = (self.len + self.len.div_ceil(2)).next_power_of_two();
             debug_assert!(self.target_len > self.len);
 
             let additional = self.target_len.saturating_sub(self.buf.capacity());
@@ -166,7 +166,7 @@ mod tests {
     use super::StreamBuf;
     use crate::byte::tester::*;
     use crate::params::{BLOCK_SIZE, MARGIN_SIZE};
-    use rand::Rng;
+    use rand::RngExt;
 
     #[test]
     fn test_stream_buf_random_len() {
@@ -174,7 +174,7 @@ mod tests {
             ( $pattern: expr ) => {{
                 let pattern = $pattern;
 
-                let mut rng = rand::thread_rng();
+                let mut rng = rand::rng();
                 let mut src = MockSource::new(&pattern);
                 let mut buf = StreamBuf::new();
 
@@ -203,7 +203,7 @@ mod tests {
                     let stream = buf.as_slice();
                     assert!(stream.len() >= len + MARGIN_SIZE);
 
-                    let consume: usize = rng.gen_range(1..=std::cmp::min(len, 2 * BLOCK_SIZE));
+                    let consume: usize = rng.random_range(1..=std::cmp::min(len, 2 * BLOCK_SIZE));
                     drain.extend_from_slice(&stream[..consume]);
                     buf.consume(consume);
                 }
@@ -236,7 +236,7 @@ mod tests {
             ( $pattern: expr ) => {{
                 let pattern = $pattern;
 
-                let mut rng = rand::thread_rng();
+                let mut rng = rand::rng();
                 let mut src = MockSource::new(&pattern);
                 let mut buf = StreamBuf::new();
 
@@ -258,7 +258,7 @@ mod tests {
                         })
                         .unwrap();
 
-                    if rng.gen::<bool>() {
+                    if rng.random::<bool>() {
                         buf.consume(0);
                         continue;
                     }
