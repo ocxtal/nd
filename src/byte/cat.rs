@@ -202,12 +202,12 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
+                let mut rng = rand::rng();
                 let mut srcs = Vec::new();
                 for _ in 0..3 {
-                    let len = rng.gen_range(0..1024);
+                    let len = rng.random_range(0..1024);
 
-                    let v = (0..len).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                    let v = (0..len).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
                     srcs.push(v);
                 }
 

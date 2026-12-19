@@ -352,18 +352,18 @@ impl TextParser {
             ColumnFormat::None => parse_hex_single, // TODO: parse_none_single
             ColumnFormat::Decimal => parse_dec_single,
             ColumnFormat::Hexadecimal => parse_hex_single,
-            _ => panic!("unsupported parser for header.offset: {:?}", &format.offset),
+            _ => panic!("unsupported parser for header.offset: {:?}", format.offset),
         };
         let parse_span = match &format.span {
             ColumnFormat::None => parse_hex_single, // TODO: parse_none_single
             ColumnFormat::Decimal => parse_dec_single,
             ColumnFormat::Hexadecimal => parse_hex_single,
-            _ => panic!("unsupported parser for header.span: {:?}", &format.span),
+            _ => panic!("unsupported parser for header.span: {:?}", format.span),
         };
         let parse_body = match &format.body {
             ColumnFormat::None => parse_hex_body, // TODO: parse_none_body
             ColumnFormat::Hexadecimal => parse_hex_body,
-            _ => panic!("unsupported parser for header.body: {:?}", &format.body),
+            _ => panic!("unsupported parser for header.body: {:?}", format.body),
         };
 
         TextParser {
@@ -448,7 +448,7 @@ impl TextParser {
         while rem_len > 0 {
             let (fwd, delim_found, eol_found, refeed) = self
                 .read_body(stream, rem_len, is_in_tail, buf)
-                .with_context(|| format!("failed to parse array at {}", &self.cache.format(false)))?;
+                .with_context(|| format!("failed to parse array at {}", self.cache.format(false)))?;
             rem_len -= fwd;
             is_in_tail = delim_found;
 
@@ -483,7 +483,7 @@ impl TextParser {
 
         let (fwd, offset, span) = self
             .read_head(stream)
-            .with_context(|| format!("failed to parse the header at record {}", &self.cache.format(false)))?;
+            .with_context(|| format!("failed to parse the header at record {}", self.cache.format(false)))?;
 
         // match the delimiters after the second field of the head
         let mut delims = [0u8; 4];
@@ -499,7 +499,7 @@ impl TextParser {
         if (delims & 0xffffff) != 0x00207c20 {
             return Err(anyhow!(
                 "invalid delimiter found after the header at record {}",
-                &self.cache.format(false)
+                self.cache.format(false)
             ));
         }
 
@@ -509,7 +509,7 @@ impl TextParser {
         while rem_len > 0 {
             let (fwd, delim_found, eol_found, refeed) = self
                 .read_body(stream, rem_len, is_in_tail, buf)
-                .with_context(|| format!("failed to parse array at {}", &self.cache.format(false)))?;
+                .with_context(|| format!("failed to parse array at {}", self.cache.format(false)))?;
 
             rem_len -= fwd;
             is_in_tail = delim_found;

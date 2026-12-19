@@ -382,7 +382,7 @@ impl Pipeline {
                     (cache, NodeInstance::Byte(next))
                 }
                 (Patch(file), NodeInstance::Byte(prev)) => {
-                    let next = Box::new(PatchStream::new(prev, self.open_file(file)?, &self.patch_format));
+                    let next = Box::new(PatchStream::new(prev, self.open_file(file)?, &self.patch_format)?);
                     (cache, NodeInstance::Byte(next))
                 }
                 (Tee, NodeInstance::Byte(prev)) => {
@@ -435,7 +435,13 @@ impl Pipeline {
                     (cache, NodeInstance::Byte(next))
                 }
                 (PatchBack(command), NodeInstance::Segment(prev)) => {
-                    let next = Box::new(PatchDrain::new(prev, cache.unwrap(), command, &self.patch_format));
+                    let next = Box::new(PatchDrain::new(
+                        prev,
+                        cache.unwrap(),
+                        command,
+                        &self.out_format,
+                        &self.patch_format,
+                    )?);
                     (None, NodeInstance::Byte(next))
                 }
                 (next, _) => return Err(anyhow!("unallowed node {:?} found after (internal error)", next)),
