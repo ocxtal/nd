@@ -241,8 +241,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let p = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let p = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 // all
                 test_impl!($inner, &p, (0, 0), (0, 0), usize::MAX, &p);
