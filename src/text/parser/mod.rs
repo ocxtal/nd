@@ -116,6 +116,30 @@ fn test_parse_hex_single() {
     test_parse_hex_single_impl(&parse_hex_single);
 }
 
+#[test]
+fn test_text_parser_dec() {
+    macro_rules! test {
+        ( $input: expr, $expected_ret: expr, $expected_arr: expr ) => {{
+            let input = Box::new(MockSource::new($input));
+            let mut parser = TextParser::new(input, &InoutFormat::from_str("d").unwrap());
+            let mut buf = Vec::new();
+            let ret = parser.read_line(&mut buf).unwrap();
+            assert_eq!(ret, $expected_ret);
+            assert_eq!(&buf, $expected_arr);
+        }};
+    }
+
+    test!(b"0 3\n", Some((0, 3)), &[]);
+    test!(b"16 3\n", Some((16, 3)), &[]);
+    test!(b"16 3", Some((16, 3)), &[]);
+    test!(b"16 3 | 10 11 12\n", Some((16, 3)), &[0x10, 0x11, 0x12]);
+    test!(b"18446744073709551615 1 | 41\n", Some((usize::MAX, 1)), &[0x41]);
+
+    let input = Box::new(MockSource::new(b"18446744073709551616 1 | 41\n"));
+    let mut parser = TextParser::new(input, &InoutFormat::from_str("d").unwrap());
+    assert!(parser.read_line(&mut Vec::new()).is_err());
+}
+
 #[allow(unreachable_code)]
 pub fn parse_hex_body(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Option<((usize, usize), usize)> {
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]

@@ -84,9 +84,10 @@ pub fn parse_hex_columns_naive(src: &[u8], dst: &mut [u8]) -> Option<usize> {
 pub fn parse_dec_single(src: &[u8]) -> Option<(u64, usize)> {
     assert!(src.len() >= 16);
 
-    let mut n = 0;
-    for (i, &x) in src.iter().enumerate() {
-        if x == b' ' {
+    // u64::MAX has 20 digits; we accept at most 20 digits followed by a delimiter
+    let mut n: u64 = 0;
+    for (i, &x) in src.iter().take(21).enumerate() {
+        if x == b' ' || x == b'\n' || x == b':' {
             return Some((n, i));
         }
 
@@ -94,8 +95,10 @@ pub fn parse_dec_single(src: &[u8]) -> Option<(u64, usize)> {
             return None;
         }
 
-        n = n * 10 + (x - b'0') as u64;
+        n = n.checked_mul(10)?.checked_add((x - b'0') as u64)?;
     }
+
+    // no tail delimiter found
     None
 }
 
