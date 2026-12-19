@@ -360,10 +360,13 @@ impl LineCache {
                 return;
             }
 
+            let is_truncated = len == 32;
+            let len = if is_truncated { len - 1 } else { len };
+
             v.push('"');
-            v.push_str(unsafe { std::str::from_utf8_unchecked(&input[..len]) });
-            if len == 32 {
-                v.pop();
+            // the input may contain arbitrary bytes
+            v.push_str(&String::from_utf8_lossy(&input[..len]));
+            if is_truncated {
                 v.push_str("...");
             }
             v.push('"');
@@ -413,6 +416,18 @@ fn test_line_cache() {
     assert_eq!(
         cache.format(true),
         "\"abcdefghijklmnopqrstuvwxyz01234\" and \"abcdefghijklmnopqrstuvwxyz01234...\""
+    );
+}
+
+#[test]
+fn test_text_parser_non_utf8_err() {
+    let input = Box::new(MockSource::new(b"\xff\xfe\xc3 0000 01\n"));
+    let mut parser = TextParser::new(input, &InoutFormat::from_str("xxx").unwrap());
+    let mut buf = Vec::new();
+    let err = parser.read_line(&mut buf).unwrap_err();
+    assert_eq!(
+        format!("{err}"),
+        "failed to parse the header at record \"\u{fffd}\u{fffd}\u{fffd} 0000 01\""
     );
 }
 
