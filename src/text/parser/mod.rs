@@ -345,6 +345,22 @@ pub struct TextParser {
     cache: LineCache,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BodyState {
+    is_in_tail: bool, // after the '|' delimiter; only the tail '\n' is scanned
+    is_padding: bool, // after the last element; only spaces are allowed until '|' or '\n'
+}
+
+// only spaces may follow the last element until '|' or '\n' (this also rejects a dangling digit
+// like "48 b"). checked here, not in the SIMD body parsers, as only the end of an array needs it.
+fn check_padding(stream: &[u8], end: usize, n_elems: usize, is_padding: bool) -> Option<bool> {
+    let start = if is_padding { 0 } else { std::cmp::min(3 * n_elems, end) };
+    if stream[start..end].iter().any(|&x| x != b' ') {
+        return None;
+    }
+    Some(is_padding || 3 * n_elems < end)
+}
+
 impl TextParser {
     pub fn new(src: Box<dyn ByteStream>, format: &InoutFormat) -> Self {
         assert!(!format.is_binary());
@@ -390,32 +406,36 @@ impl TextParser {
         Some((fwd1 + fwd2 + 1, offset as usize, span as usize))
     }
 
-    fn read_body(&self, stream: &[u8], len: usize, is_eof: bool, is_in_tail: bool, buf: &mut Vec<u8>) -> Option<(usize, bool, bool)> {
+    fn read_body(&self, stream: &[u8], len: usize, is_eof: bool, state: BodyState, buf: &mut Vec<u8>) -> Option<(usize, BodyState, bool)> {
         debug_assert!(stream.len() >= len + MARGIN_SIZE);
 
         let mut stream = stream;
         let mut rem_len = len;
-        let mut is_in_tail = is_in_tail;
+        let mut state = state;
 
         while rem_len >= 4 * 48 {
-            let ret = buf.fill_uninit_on_option_with_ret(4 * 16, |arr| (self.parse_body)(is_in_tail, stream, arr))?;
-            let (scanned, parsed) = ret.0;
+            let ret = buf.fill_uninit_on_option_with_ret(4 * 16, |arr| (self.parse_body)(state.is_in_tail, stream, arr))?;
+            let ((scanned, parsed), n_elems) = ret;
+
+            debug_assert!(!state.is_in_tail || parsed == 0);
+            if !state.is_in_tail {
+                state.is_padding = check_padding(stream, parsed, n_elems, state.is_padding)?;
+            }
 
             let (_, rem_stream) = stream.split_at(scanned);
             rem_len -= scanned;
 
             if scanned < 4 * 48 {
-                return Some((len - rem_len, is_in_tail, true));
+                return Some((len - rem_len, state, true));
             }
 
-            debug_assert!(!is_in_tail || parsed == 0);
-            is_in_tail = parsed < 4 * 48;
+            state.is_in_tail = parsed < 4 * 48;
 
             stream = rem_stream;
         }
 
         if rem_len == 0 {
-            return Some((len, is_in_tail, false));
+            return Some((len, state, false));
         }
 
         // tail; the parser may scan beyond `rem_len`, into the margin. the bytes in the margin are
@@ -423,43 +443,46 @@ impl TextParser {
         // on them must be discarded.
         debug_assert!(rem_len < 4 * 48);
         let base_len = buf.len();
-        let ret = buf.fill_uninit_on_option_with_ret(4 * 16, |arr| (self.parse_body)(is_in_tail, stream, arr))?;
+        let ret = buf.fill_uninit_on_option_with_ret(4 * 16, |arr| (self.parse_body)(state.is_in_tail, stream, arr))?;
         let ((scanned, parsed), n_elems) = ret;
 
-        debug_assert!(!is_in_tail || parsed == 0);
-        if scanned < rem_len {
-            // '\n' found in the valid range
-            return Some((len - rem_len + scanned, is_in_tail || parsed < scanned, true));
-        }
+        debug_assert!(!state.is_in_tail || parsed == 0);
+        if state.is_in_tail || scanned < rem_len || parsed < rem_len || is_eof {
+            if !state.is_in_tail {
+                // don't look into the margin
+                state.is_padding = check_padding(stream, parsed.min(rem_len), n_elems, state.is_padding)?;
+            }
+            if scanned < rem_len {
+                // '\n' found in the valid range
+                state.is_in_tail |= parsed < scanned;
+                return Some((len - rem_len + scanned, state, true));
+            }
 
-        if is_eof {
-            // the record ends at the end of the stream (without a trailing '\n')
-            return Some((len, is_in_tail || parsed < rem_len, false));
-        }
-
-        if is_in_tail || parsed < rem_len {
-            // '|' found in the valid range; the elements before the '|' are complete
-            return Some((len, true, false));
+            // '|' found in the valid range, or the record ends at the end of the stream (without a trailing '\n')
+            state.is_in_tail |= parsed < rem_len;
+            return Some((len, state, false));
         }
 
         // the last column might be incomplete; we keep the complete columns and feed the rest again
         let keep = rem_len / 3;
-        buf.truncate(base_len + std::cmp::min(n_elems, keep));
-        Some((len - rem_len + keep * 3, false, false))
+        let n_elems = std::cmp::min(n_elems, keep);
+        state.is_padding = check_padding(stream, keep * 3, n_elems, state.is_padding)?;
+        buf.truncate(base_len + n_elems);
+        Some((len - rem_len + keep * 3, state, false))
     }
 
     fn read_body_to_eol(&mut self, buf: &mut Vec<u8>) -> Result<()> {
-        let mut is_in_tail = false;
+        let mut state = BodyState::default();
         loop {
             let (is_eof, len) = self.src.fill_buf(BLOCK_SIZE)?;
             if is_eof && len == 0 {
                 return Ok(());
             }
 
-            let (fwd, next_is_in_tail, eol_found) = self
-                .read_body(self.src.as_slice(), len, is_eof, is_in_tail, buf)
+            let (fwd, next_state, eol_found) = self
+                .read_body(self.src.as_slice(), len, is_eof, state, buf)
                 .with_context(|| format!("failed to parse array at {}", &self.cache.format(false)))?;
-            is_in_tail = next_is_in_tail;
+            state = next_state;
 
             if eol_found {
                 self.src.consume(std::cmp::min(fwd + 1, len));
@@ -544,6 +567,72 @@ fn test_text_parser_hex_err() {
     test!(b"0001 02 ; 10 11 12\n");
     test!(b"0001 02 ; 10 11 12 |\n");
     test!(b"0001 02 ; 10 11 12 | \n");
+
+    // each element must be exactly two hex digits
+    test!(b"0001 01 | b\n");
+    test!(b"0001 01 | b");
+    test!(b"0001 02 | 48 b\n");
+    test!(b"0001 02 | 48 b");
+    test!(b"0001 02 | 48 b| H.\n");
+    test!(b"0001 02 | 48 b | H.\n");
+    test!(b"0001 02 | 48 b \n");
+    test!(b"0001 03 | 48 b 62\n");
+    test!(b"0001 03 | 48 621\n");
+    test!(b"0001 02 | 48 Z\n");
+
+    // only spaces are allowed after a null column
+    test!(b"0001 03 | 48    63\n");
+    test!(b"0001 03 | 48    zz\n");
+    test!(b"0001 03 | 48    63 | H.c\n");
+    test!(b"0001 04 | 48 62    63 64 | Hbcd\n");
+    test!(b"0001 02 | 48       b\n");
+    test!(b"0001 02 | 48       b | H\n");
+}
+
+#[test]
+fn test_text_parser_hex_padding() {
+    macro_rules! test {
+        ( $input: expr, $expected_arr: expr ) => {{
+            let input = Box::new(MockSource::new($input));
+            let mut parser = TextParser::new(input, &InoutFormat::from_str("xxx").unwrap());
+            let mut buf = Vec::new();
+            assert!(parser.read_line(&mut buf).unwrap().is_some());
+            assert_eq!(&buf, &$expected_arr);
+        }};
+    }
+
+    // spaces after the last element are allowed, regardless of their count
+    test!(b"0001 02 | 48 62\n", [0x48u8, 0x62]);
+    test!(b"0001 02 | 48 62", [0x48u8, 0x62]);
+    test!(b"0001 02 | 48 62 \n", [0x48u8, 0x62]);
+    test!(b"0001 02 | 48 62     \n", [0x48u8, 0x62]);
+    test!(b"0001 02 | 48 62  | Hb\n", [0x48u8, 0x62]);
+    test!(b"0001 02 | 48 62          | Hb\n", [0x48u8, 0x62]);
+    test!(b"0001 02 | 48 62          | H b  c\n", [0x48u8, 0x62]);
+}
+
+#[test]
+fn test_text_parser_hex_long_padding() {
+    use crate::byte::RawStream;
+
+    let body = (0..100).map(|i| format!("{:02x}", i)).collect::<Vec<_>>().join(" ");
+    let padding = " ".repeat(300);
+
+    macro_rules! test {
+        ( $tail: expr, $is_ok: expr ) => {
+            let input = format!("0001 64 | {}{}", body, $tail);
+            for _ in 0..10 {
+                let src = Box::new(RawStream::new(Box::new(MockSource::new(input.as_bytes())), 1, 0));
+                let mut parser = TextParser::new(src, &InoutFormat::from_str("xxx").unwrap());
+                assert_eq!(parser.read_line(&mut Vec::new()).is_ok(), $is_ok, "{:?}", $tail);
+            }
+        };
+    }
+
+    test!(format!("{padding}| abc\n"), true);
+    test!(format!("{padding}\n"), true);
+    test!(format!("{padding}ff | abc\n"), false);
+    test!(" b\n", false);
 }
 
 #[test]
