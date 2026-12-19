@@ -658,15 +658,21 @@ $    echo "00000000000002 5 | 68"   | nd --patch - test/hello.txt
 $    echo "000000000000002 5 | 68"  | nd --patch - test/hello.txt
 000000000000 0003 | 48 65 68                                        | Heh             
 $ ! (echo "0000000000000002 5 | 68" | nd --patch - test/hello.txt 2>&1)
-thread 'main' panicked at 'called `Result::unwrap()` on an `Err` value: failed to parse the header at record "0000000000000002 5 | 68"', src/byte/patch.rs:75:26
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: failed to parse the header at record "0000000000000002 5 | 68"
+
+Usage: nd [options] FILE ...
+
+For more information try --help
 $    echo "2 00000000000005 | 68"   | nd --patch - test/hello.txt
 000000000000 0003 | 48 65 68                                        | Heh             
 $    echo "2 000000000000005 | 68"  | nd --patch - test/hello.txt
 000000000000 0003 | 48 65 68                                        | Heh             
 $ ! (echo "2 0000000000000005 | 68" | nd --patch - test/hello.txt 2>&1)
-thread 'main' panicked at 'called `Result::unwrap()` on an `Err` value: failed to parse the header at record "2 0000000000000005 | 68"', src/byte/patch.rs:75:26
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: failed to parse the header at record "2 0000000000000005 | 68"
+
+Usage: nd [options] FILE ...
+
+For more information try --help
 ```
 
 Insertion.
