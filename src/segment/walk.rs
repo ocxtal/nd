@@ -117,10 +117,13 @@ impl WalkSlicer {
     }
 
     fn extend_segment_buf(&mut self, chunk_len: usize) -> Result<(bool, usize)> {
-        let (is_eof, bytes) = self.src.fill_buf(chunk_len)?;
-        if is_eof && bytes < chunk_len {
+        let (is_eof, bytes) = self.src.fill_buf(self.pos + chunk_len)?;
+        if is_eof && bytes < self.pos + chunk_len {
             // TODO: use logger
-            eprintln!("chunk clipped (request = {chunk_len}, remaining bytes = {bytes})");
+            eprintln!(
+                "chunk clipped (request = {chunk_len}, remaining bytes = {})",
+                bytes.saturating_sub(self.pos)
+            );
         }
 
         for span in &self.spans {
@@ -153,7 +156,8 @@ impl SegmentStream for WalkSlicer {
 
         let (is_eof, bytes) = loop {
             let chunk_len = self.calc_next_chunk_len();
-            if self.pos + chunk_len > bytes {
+            // the last chunk may be truncated at EOF; it's clipped in extend_segment_buf
+            if !is_eof && self.pos + chunk_len > bytes {
                 break (is_eof, bytes);
             }
 
@@ -239,6 +243,16 @@ mod tests {
                     &[1u8, 3, 0, 0, 2, 1, 0],
                     &bind!("b[0], b[1]"),
                     &[(0..1).into(), (1..4).into(), (4..6).into(), (6..7).into()],
+                );
+
+                // truncated at EOF
+                $inner(&[5u8], &bind!("b[0]"), &[(0..1).into()]);
+                $inner(&[2u8, 0, 5, 0], &bind!("b[0]"), &[(0..2).into(), (2..4).into()]);
+                $inner(&[1u8, 3, 0], &bind!("b[0], b[1]"), &[(0..1).into(), (1..3).into()]);
+                $inner(
+                    &[1u8, 3, 0, 0, 2, 9],
+                    &bind!("b[0], b[1]"),
+                    &[(0..1).into(), (1..4).into(), (4..6).into()],
                 );
 
                 // multiple expressions; long

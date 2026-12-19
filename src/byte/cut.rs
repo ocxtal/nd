@@ -218,6 +218,9 @@ mod tests {
                     "s..s + 3,e - 16..s + 10,e - 11..e - 8",
                     b"abcfghijklm"
                 );
+
+                test_impl!($inner, b"abcdefghijklmnopqrstu", "e - 4..s", b"");
+                test_impl!($inner, b"abcdefghijklmnopqrstu", "e - 4..s,s + 1..s + 3", b"bc");
             }
         };
     }

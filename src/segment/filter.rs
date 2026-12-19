@@ -139,12 +139,19 @@ impl SegmentStream for FilterStream {
         let (_, segments) = self.src.as_slices();
 
         // scan the range filters
+        let was_exhausted = self.cutter.is_empty();
         let scanned = self
             .cutter
             .accumulate(self.src_scanned, self.src_consumed, is_eof, count, segments, &mut self.segments)?;
 
         let (is_eof, bytes) = if self.cutter.is_empty() {
-            let bytes = self.segments.last().map_or(self.max_consume, |x| x.tail());
+            // the stream ends at the last segment. if there's none, it ends where it was when the filters
+            // were exhausted; `max_consume` of the previous call might not be consumable in the source.
+            let bytes = match self.segments.last() {
+                Some(x) => x.tail(),
+                None if was_exhausted => self.max_consume,
+                None => 0,
+            };
             (true, bytes)
         } else {
             (is_eof, bytes)
@@ -290,6 +297,8 @@ mod tests {
                     &bind!("s..s + 3, e - 2..e"),
                     &[(3..5).into(), (7..9).into(), (11..13).into(), (15..17).into()],
                 );
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s"), &[]);
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s, s + 1..s + 2"), &[(7..9).into()]);
             }
         };
     }

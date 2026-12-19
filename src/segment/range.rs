@@ -105,16 +105,21 @@ pub struct RangeSlicer {
     max_consume: usize,  // in #bytes
     segments: Vec<Segment>,
     cutter: Cutter,
+
+    // report EOF right after the last slice instead of forwarding the rest of the stream;
+    // must be false if a downstream node depends on the actual stream length
+    stop_early: bool,
 }
 
 impl RangeSlicer {
-    pub fn new(src: Box<dyn ByteStream>, exprs: &str) -> Result<Self> {
+    pub fn new(src: Box<dyn ByteStream>, exprs: &str, stop_early: bool) -> Result<Self> {
         Ok(RangeSlicer {
             src,
             src_consumed: 0,
             max_consume: 0,
             segments: Vec::new(),
             cutter: Cutter::from_str(exprs)?,
+            stop_early,
         })
     }
 }
@@ -124,7 +129,7 @@ impl SegmentStream for RangeSlicer {
         let (is_eof, bytes) = self.src.fill_buf(BLOCK_SIZE)?;
         let max_consume = self.cutter.accumulate(self.src_consumed, is_eof, bytes, &mut self.segments)?;
 
-        let (is_eof, bytes, max_consume) = if self.cutter.is_empty() {
+        let (is_eof, bytes, max_consume) = if self.stop_early && self.cutter.is_empty() {
             let bytes = self.segments.last().map_or(self.max_consume, |x| x.tail());
             let max_consume = std::cmp::min(bytes, max_consume);
             (true, bytes, max_consume)
@@ -170,7 +175,7 @@ mod tests {
         ( $exprs: expr ) => {
             |pattern: &[u8]| -> Box<dyn SegmentStream> {
                 let src = Box::new(MockSource::new(pattern));
-                Box::new(RangeSlicer::new(src, $exprs).unwrap())
+                Box::new(RangeSlicer::new(src, $exprs, true).unwrap())
             }
         };
     }
@@ -241,6 +246,8 @@ mod tests {
                     &[(3..11).into(), (10..16).into()],
                 );
                 $inner(b"abcdefghijklmnopqrstu", &bind!("s..s + 23, e - 28..e"), &[(0..21).into()]);
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s"), &[]);
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s, s + 1..s + 3"), &[(1..3).into()]);
             }
         };
     }
@@ -298,7 +305,7 @@ mod tests {
 
             let bind = |x: &[u8]| -> Box<dyn SegmentStream> {
                 let stream = Box::new(MockSource::new(x));
-                Box::new(RangeSlicer::new(stream, &exprs).unwrap())
+                Box::new(RangeSlicer::new(stream, &exprs, true).unwrap())
             };
             $inner(&v, &bind, &segments);
         };
@@ -333,7 +340,7 @@ mod tests {
         ( $exprs: expr, $expected: expr ) => {
             let src = Box::new(std::fs::File::open("/dev/zero").unwrap());
             let src = Box::new(RawStream::new(src, 1, 0));
-            let mut src = Box::new(RangeSlicer::new(src, $exprs).unwrap());
+            let mut src = Box::new(RangeSlicer::new(src, $exprs, true).unwrap());
 
             let mut scanned = 0;
             let mut acc = 0;
