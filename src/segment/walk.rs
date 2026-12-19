@@ -62,14 +62,14 @@ impl SpanFetcher {
 
         let val = self.rpn.evaluate(getter);
         if val.is_err() {
-            panic!("failed on evaluating expression: {:?}", &self.expr);
+            panic!("failed on evaluating expression: {:?}", self.expr);
         }
 
         let val = val.unwrap();
         if val <= 0 {
             panic!(
                 "slice span being non-positive on evaluating expression: {:?} (got: {}).",
-                &self.expr, val
+                self.expr, val
             );
         }
         val as usize

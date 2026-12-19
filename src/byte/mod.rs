@@ -20,7 +20,7 @@ pub use self::clip::{ClipStream, ClipperParams};
 pub use self::cut::CutStream;
 pub use self::patch::PatchStream;
 pub use self::raw::RawStream;
-pub use self::tee::{TeeStream, TeeStreamReader};
+pub use self::tee::TeeStream;
 pub use self::text::{GaplessTextStream, TextStream};
 pub use self::zero::ZeroStream;
 pub use self::zip::ZipStream;

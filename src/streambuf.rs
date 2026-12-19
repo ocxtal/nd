@@ -68,7 +68,7 @@ impl StreamBuf {
 
         // make the buffer aligned (without tail margin)
         let tail = self.offset + self.buf.len();
-        let rounded = (tail + self.align - 1) / self.align * self.align;
+        let rounded = tail.div_ceil(self.align) * self.align;
         self.buf.resize(rounded - self.offset, self.filler);
     }
 
@@ -149,7 +149,7 @@ impl StreamBuf {
         // if `consume` is called `amount == 0`, it regards the caller needs
         // more stream to forward its state.
         if amount == 0 {
-            self.target_len = (self.len + (self.len + 1) / 2).next_power_of_two();
+            self.target_len = (self.len + self.len.div_ceil(2)).next_power_of_two();
             debug_assert!(self.target_len > self.len);
 
             let additional = self.target_len.saturating_sub(self.buf.capacity());
