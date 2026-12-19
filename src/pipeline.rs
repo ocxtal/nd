@@ -282,6 +282,21 @@ impl Pipeline {
             .unwrap_or_else(|| InoutFormat::from_str_with_columns(default_out_signature, cols).unwrap());
         let patch_format = InoutFormat::from_str_with_columns("xxx", cols).unwrap();
 
+        let unsupported = |kind: &str, x: &InoutFormat| {
+            anyhow!(
+                "unsupported {kind} format (offset: {:?}, span: {:?}, body: {:?})",
+                x.offset,
+                x.span,
+                x.body
+            )
+        };
+        if !in_format.is_parsable() {
+            return Err(unsupported("input", &in_format));
+        }
+        if !out_format.is_formattable() {
+            return Err(unsupported("output", &out_format));
+        }
+
         // background byte
         let filler = match m.filler {
             Some(filler) if filler <= 255 => filler as u8,
@@ -530,6 +545,26 @@ mod tests {
             [b"0004 0004 | 31 32 33 34\n000a 0000 | 61 62 63".as_slice()],
             b"\n\n\n\n1234\n\nabc"
         );
+    }
+
+    #[test]
+    fn test_pipeline_unsupported_format() {
+        macro_rules! test {
+            ( $args: expr ) => {
+                let args = PipelineArgs::try_parse_from($args.split_whitespace());
+                assert!(args.is_err() || Pipeline::from_args(&args.unwrap()).is_err(), "{:?}", $args);
+            };
+        }
+
+        test!("nd --in-format=,");
+        test!("nd --in-format=x,");
+        test!("nd --out-format=,");
+        test!("nd --in-format=x,x,d");
+        test!("nd --in-format=b,b,b");
+        test!("nd --in-format=@x");
+        test!("nd --out-format=x,x,b");
+        test!("nd --out-format=n,x,x");
+        test!("nd --out-format=@x");
     }
 }
 

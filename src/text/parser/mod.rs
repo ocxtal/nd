@@ -445,7 +445,7 @@ impl TextParser {
         let parse_body = match &format.body {
             ColumnFormat::None => parse_hex_body, // TODO: parse_none_body
             ColumnFormat::Hexadecimal => parse_hex_body,
-            _ => panic!("unsupported parser for header.body: {:?}", format.span),
+            _ => panic!("unsupported parser for header.body: {:?}", format.body),
         };
 
         TextParser {
