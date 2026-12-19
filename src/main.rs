@@ -160,7 +160,7 @@ fn main_impl(command: &mut clap::Command) -> Result<()> {
         for input in inputs.windows(1) {
             let sources = build_sources(input)?;
 
-            let tmpfile = format!("{}.tmp", &input[0]);
+            let tmpfile = format!("{}.tmp", input[0]);
             let drain = Box::new(File::create(&tmpfile)?);
 
             let stream = pipeline.spawn_stream(sources)?;
