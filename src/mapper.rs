@@ -195,7 +195,7 @@ impl RangeMapper {
     pub fn trans_offset(&self) -> usize {
         match (self.start, self.end) {
             (StartAnchored(x), EndAnchored(_)) => x,
-            (EndAnchored(_), StartAnchored(x)) => x - 1,
+            // `e-x..y` never includes bytes before `e-x`, which are protected by tail_margin
             _ => usize::MAX,
         }
     }

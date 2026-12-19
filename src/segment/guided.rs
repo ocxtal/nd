@@ -6,16 +6,17 @@ use crate::byte::ByteStream;
 use crate::params::BLOCK_SIZE;
 use crate::text::parser::TextParser;
 use crate::text::InoutFormat;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 
 pub struct GuidedSlicer {
     src: Box<dyn ByteStream>,
     guide: TextParser,
     buf: Vec<u8>,
     segments: Vec<Segment>,
-    guide_consumed: usize,
+    pending: Option<(usize, usize)>, // a guide record (offset, span) not yet covered by the stream
     src_consumed: usize,
     max_consume: usize,
+    last_offset: usize,
 }
 
 impl GuidedSlicer {
@@ -25,46 +26,49 @@ impl GuidedSlicer {
             guide: TextParser::new(guide, &InoutFormat::from_str("xxx").unwrap()),
             buf: Vec::new(),
             segments: Vec::new(),
-            guide_consumed: 0,
+            pending: None,
             src_consumed: 0,
             max_consume: 0,
+            last_offset: 0,
         }
     }
 
-    fn extend_segment_buf(&mut self, is_eof: bool, bytes: usize) -> Result<()> {
-        // all existing segments must be covered as we requested longer
-        debug_assert!(self.segments.last().map_or(0, |x| x.tail()) <= bytes);
+    fn next_record(&mut self) -> Result<Option<(usize, usize)>> {
+        if let Some(record) = self.pending.take() {
+            return Ok(Some(record));
+        }
 
-        // first update max_consume to the end of the current chunk of the stream
-        // (may be shortened in the loop)
+        self.buf.clear();
+        let record = self.guide.read_line(&mut self.buf)?;
+        if let Some((offset, _)) = record {
+            if offset < self.last_offset {
+                return Err(anyhow!(
+                    "guide records must be sorted by their offsets (found {:x} after {:x})",
+                    offset,
+                    self.last_offset
+                ));
+            }
+            self.last_offset = offset;
+        }
+        Ok(record)
+    }
+
+    fn extend_segment_buf(&mut self, is_eof: bool, bytes: usize) -> Result<()> {
         self.max_consume = bytes;
 
         let tail = self.src_consumed + bytes; // in absolute offset
-        loop {
-            // read the next guide to the buffer
-            self.buf.clear();
-
-            let ret = self.guide.read_line(&mut self.buf)?;
-            if ret.is_none() {
-                // the guide stream reached EOF
-                self.guide_consumed = self.segments.len();
+        while let Some((offset, span)) = self.next_record()? {
+            if !is_eof && offset + span > tail {
+                self.max_consume = std::cmp::min(self.max_consume, offset - self.src_consumed);
+                self.pending = Some((offset, span));
                 break;
             }
-            let (offset, span) = ret.unwrap();
 
-            // slice the stream out by the guide
-            let pos = offset - self.src_consumed;
-            let len = if is_eof {
-                std::cmp::min(offset + span, tail) - offset
-            } else {
-                span
-            };
-            self.segments.push(Segment { pos, len });
-
-            if offset + span > tail {
-                self.max_consume = std::cmp::min(self.max_consume, pos);
-                self.guide_consumed = self.segments.len() - 1; // do not expose the last segment
-                break;
+            if offset < tail {
+                self.segments.push(Segment {
+                    pos: offset - self.src_consumed,
+                    len: std::cmp::min(offset + span, tail) - offset,
+                });
             }
         }
         Ok(())
@@ -73,17 +77,17 @@ impl GuidedSlicer {
 
 impl SegmentStream for GuidedSlicer {
     fn fill_segment_buf(&mut self) -> Result<(bool, usize, usize, usize)> {
-        let request = std::cmp::max(BLOCK_SIZE, self.segments.last().map_or(0, |x| x.tail()));
-        let (is_eof, bytes) = self.src.fill_buf(request)?;
+        let pending_tail = self.pending.map_or(0, |(offset, span)| offset + span - self.src_consumed);
+        let (is_eof, bytes) = self.src.fill_buf(std::cmp::max(BLOCK_SIZE, pending_tail))?;
 
         self.extend_segment_buf(is_eof, bytes)?;
 
-        Ok((is_eof, bytes, self.guide_consumed, self.max_consume))
+        Ok((is_eof, bytes, self.segments.len(), self.max_consume))
     }
 
     fn as_slices(&self) -> (&[u8], &[Segment]) {
         let stream = self.src.as_slice();
-        (stream, &self.segments[..self.guide_consumed])
+        (stream, &self.segments)
     }
 
     fn consume(&mut self, bytes: usize) -> Result<(usize, usize)> {
@@ -99,7 +103,6 @@ impl SegmentStream for GuidedSlicer {
         for s in &mut self.segments {
             s.pos -= bytes;
         }
-        self.guide_consumed -= from;
         self.src_consumed += bytes;
         self.max_consume -= bytes;
 
@@ -183,6 +186,51 @@ mod tests {
     test!(test_guided_all_at_once, test_segment_all_at_once);
     test!(test_guided_random_len, test_segment_random_len);
     test!(test_guided_occasional_consume, test_segment_occasional_consume);
+
+    macro_rules! test_fixed_impl {
+        ( $inner: ident, $len: expr, $guide: expr, $expected: expr ) => {
+            let v = (0..$len).map(|x| x as u8).collect::<Vec<u8>>();
+            let guide: &[u8] = $guide;
+            let expected: Vec<Segment> = $expected.iter().map(|&(pos, len)| Segment { pos, len }).collect();
+
+            let bind = |x: &[u8]| -> Box<dyn SegmentStream> {
+                let stream = Box::new(MockSource::new(x));
+                let guide = Box::new(MockSource::new(guide));
+                Box::new(GuidedSlicer::new(stream, guide))
+            };
+            $inner(&v, &bind, &expected);
+        };
+    }
+
+    macro_rules! test_fixed {
+        ( $name: ident, $inner: ident ) => {
+            #[test]
+            fn $name() {
+                let empty: [(usize, usize); 0] = [];
+
+                // past the end
+                test_fixed_impl!($inner, 10, b"e 2\n", empty);
+                test_fixed_impl!($inner, 10, b"8 4\ne 2\n", [(8, 2)]);
+
+                // crossing the end
+                test_fixed_impl!($inner, 195, b"87 64\n", [(135, 60)]);
+                test_fixed_impl!($inner, 1000, b"64 c8\n3e0 100\n", [(100, 200), (992, 8)]);
+                test_fixed_impl!($inner, 1000, b"3e0 100\n3e8 2\n", [(992, 8)]);
+            }
+        };
+    }
+
+    test_fixed!(test_guided_fixed_all_at_once, test_segment_all_at_once);
+    test_fixed!(test_guided_fixed_random_len, test_segment_random_len);
+    test_fixed!(test_guided_fixed_occasional_consume, test_segment_occasional_consume);
+
+    #[test]
+    fn test_guided_unsorted() {
+        let stream = Box::new(MockSource::new(&[0u8; 1000]));
+        let guide = Box::new(MockSource::new(b"64 2\n10 2\n"));
+        let mut src = GuidedSlicer::new(stream, guide);
+        assert!(src.fill_segment_buf().is_err());
+    }
 }
 
 // enf of file.rs

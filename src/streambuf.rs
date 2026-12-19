@@ -92,7 +92,7 @@ impl StreamBuf {
 
         // calculate target buffer length
         // debug_assert!(self.target_len > self.len);
-        let target_len = std::cmp::max(self.target_len, request);
+        let target_len = std::cmp::max(self.target_len, self.pos + request);
 
         // collect into the buffer without margin
         loop {
@@ -350,6 +350,25 @@ mod tests {
         test!(rep!(b"abc", 3000));
         test!(rep!(b"abcbc", 3000));
         test!(rep!(b"abcbcdefghijklmno", 1001));
+    }
+
+    #[test]
+    fn test_stream_buf_request() {
+        let pattern = (0..4 * BLOCK_SIZE).map(|x| x as u8).collect::<Vec<u8>>();
+        let mut fed = 0;
+        let mut buf = StreamBuf::new();
+
+        for _ in 0..2 {
+            let (_, len) = buf
+                .fill_buf(2 * BLOCK_SIZE, |_, buf| {
+                    buf.push(pattern[fed]);
+                    fed += 1;
+                    Ok(fed == pattern.len())
+                })
+                .unwrap();
+            assert!(len >= 2 * BLOCK_SIZE);
+            buf.consume(BLOCK_SIZE);
+        }
     }
 }
 

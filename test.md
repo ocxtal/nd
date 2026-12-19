@@ -682,8 +682,8 @@ $ echo "00 00 | 6c 6c" | nd --patch - test/hello.txt
 000000000000 0008 | 6c 6c 48 65 6c 6c 6f 0a                         | llHello.        
 $ echo "02 00 | 6c 6c" | nd --patch - test/hello.txt
 000000000000 0008 | 48 65 6c 6c 6c 6c 6f 0a                         | Hellllo.        
-$ echo "06 00 | 6c 6c" | nd --patch - test/hello.txt  # FIXME
-000000000000 0006 | 48 65 6c 6c 6f 0a                               | Hello.          
+$ echo "06 00 | 6c 6c" | nd --patch - test/hello.txt
+000000000000 0008 | 48 65 6c 6c 6f 0a 6c 6c                         | Hello.ll        
 $ echo "07 00 | 6c 6c" | nd --patch - test/hello.txt
 000000000000 0006 | 48 65 6c 6c 6f 0a                               | Hello.          
 ```
