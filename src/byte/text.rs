@@ -130,7 +130,7 @@ impl ByteStream for TextStream {
                 return Err(anyhow!(
                     "hex records must not overlap each other (offset = {}, between {})",
                     self.offset,
-                    &self.line.src.format_cache(true)
+                    self.line.src.format_cache(true)
                 ));
             }
             Ok(is_eof)

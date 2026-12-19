@@ -215,7 +215,7 @@ impl ConstSegments {
     }
 
     fn count_segments(&self, len: usize) -> usize {
-        (len + self.pitch - 1) / self.pitch
+        len.div_ceil(self.pitch)
     }
 
     fn min_fill_len(&self) -> usize {
@@ -652,8 +652,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let s = (0..5 * 255 * 257).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let s = (0..5 * 255 * 257).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 $inner(&s, &bind_closed!((0, 0), 1, 1), &gen_slices((0, 0), 1, 1, s.len()));
                 $inner(&s, &bind_closed!((0, 0), 31, 109), &gen_slices((0, 0), 31, 109, s.len()));

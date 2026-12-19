@@ -6,7 +6,6 @@ pub mod formatter;
 pub mod parser;
 
 pub use self::formatter::TextFormatter;
-pub use self::parser::TextParser;
 
 use anyhow::{anyhow, Result};
 
