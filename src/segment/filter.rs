@@ -201,7 +201,7 @@ mod tests {
     use crate::byte::tester::*;
     use crate::segment::tester::*;
     use crate::segment::ConstSlicer;
-    use rand::Rng;
+    use rand::RngExt;
 
     macro_rules! bind {
         ( $exprs: expr ) => {
@@ -347,15 +347,15 @@ mod tests {
     }
 
     fn gen_range(pitch: usize, len: usize, count: usize) -> (String, Vec<Segment>) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         // generate spans
         let tail = len / pitch;
         let mut spans: Vec<(usize, usize)> = Vec::new();
 
         for _ in 0..count {
-            let pos = rng.gen_range(0..tail);
-            let len = rng.gen_range(1..10);
+            let pos = rng.random_range(0..tail);
+            let len = rng.random_range(1..10);
 
             let len = std::cmp::min(pos + len, tail) - pos;
             spans.push((pos, len));
@@ -370,13 +370,13 @@ mod tests {
         // format spans to expressions
         let gen_anchors = |pos: usize| -> (usize, usize) {
             let anchor_range = if pos < tail / 2 { 1 } else { 4 };
-            let a1 = rng.gen_range(0..anchor_range);
+            let a1 = rng.random_range(0..anchor_range);
 
-            if rng.gen_range(0..10) != 0 {
+            if rng.random_range(0..10) != 0 {
                 return (a1, 4);
             }
 
-            let a2 = rng.gen_range(0..anchor_range);
+            let a2 = rng.random_range(0..anchor_range);
             (a1, a2)
         };
         let exprs = format_spans(&spans, tail, gen_anchors);
@@ -389,8 +389,8 @@ mod tests {
 
     macro_rules! test_long_impl {
         ( $inner: ident, $pitch: expr, $len: expr, $count: expr ) => {
-            let mut rng = rand::thread_rng();
-            let v = (0..$len).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+            let mut rng = rand::rng();
+            let v = (0..$len).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
             let (exprs, segments) = gen_range($pitch, $len, $count);
 
             let bind = |x: &[u8]| -> Box<dyn SegmentStream> {
