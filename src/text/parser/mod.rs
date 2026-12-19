@@ -256,22 +256,22 @@ fn test_parse_hex_body() {
 
 #[test]
 fn test_parse_hex_body_consistency() {
-    use rand::Rng;
+    use rand::RngExt;
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let columns: [&[u8]; 8] = [b"48 ", b"b1 ", b"   ", b"Ab ", b"  ", b"4", b"| ", b"\n"];
     let chars = b"0aF g:|\nZ ";
 
     for _ in 0..10000 {
         let mut input = Vec::new();
         while input.len() < 4 * 48 + 16 {
-            if rng.gen_range(0..8) == 0 {
-                input.push(chars[rng.gen_range(0..chars.len())]);
+            if rng.random_range(0..8) == 0 {
+                input.push(chars[rng.random_range(0..chars.len())]);
             } else {
-                input.extend_from_slice(columns[rng.gen_range(0..columns.len() - 3)]);
+                input.extend_from_slice(columns[rng.random_range(0..columns.len() - 3)]);
             }
-            if rng.gen_range(0..64) == 0 {
-                input.extend_from_slice(columns[rng.gen_range(0..columns.len())]);
+            if rng.random_range(0..64) == 0 {
+                input.extend_from_slice(columns[rng.random_range(0..columns.len())]);
             }
         }
         input.resize(input.len() + 256, b'\n');
@@ -405,18 +405,18 @@ impl TextParser {
             ColumnFormat::None => parse_hex_single, // TODO: parse_none_single
             ColumnFormat::Decimal => parse_dec_single,
             ColumnFormat::Hexadecimal => parse_hex_single,
-            _ => panic!("unsupported parser for header.offset: {:?}", &format.offset),
+            _ => panic!("unsupported parser for header.offset: {:?}", format.offset),
         };
         let parse_span = match &format.span {
             ColumnFormat::None => parse_hex_single, // TODO: parse_none_single
             ColumnFormat::Decimal => parse_dec_single,
             ColumnFormat::Hexadecimal => parse_hex_single,
-            _ => panic!("unsupported parser for header.span: {:?}", &format.span),
+            _ => panic!("unsupported parser for header.span: {:?}", format.span),
         };
         let parse_body = match &format.body {
             ColumnFormat::None => parse_hex_body, // TODO: parse_none_body
             ColumnFormat::Hexadecimal => parse_hex_body,
-            _ => panic!("unsupported parser for header.body: {:?}", &format.span),
+            _ => panic!("unsupported parser for header.body: {:?}", format.span),
         };
 
         TextParser {
@@ -501,7 +501,7 @@ impl TextParser {
         while rem_len > 0 {
             let (fwd, delim_found, eol_found, refeed) = self
                 .read_body(stream, rem_len, is_in_tail, buf)
-                .with_context(|| format!("failed to parse array at {}", &self.cache.format(false)))?;
+                .with_context(|| format!("failed to parse array at {}", self.cache.format(false)))?;
             rem_len -= fwd;
             is_in_tail = delim_found;
 
@@ -536,7 +536,7 @@ impl TextParser {
 
         let (fwd, offset, span) = self
             .read_head(stream)
-            .with_context(|| format!("failed to parse the header at record {}", &self.cache.format(false)))?;
+            .with_context(|| format!("failed to parse the header at record {}", self.cache.format(false)))?;
 
         // match the delimiters after the second field of the head
         let mut delims = [0u8; 4];
@@ -552,7 +552,7 @@ impl TextParser {
         if (delims & 0xffffff) != 0x00207c20 {
             return Err(anyhow!(
                 "invalid delimiter found after the header at record {}",
-                &self.cache.format(false)
+                self.cache.format(false)
             ));
         }
 
@@ -562,7 +562,7 @@ impl TextParser {
         while rem_len > 0 {
             let (fwd, delim_found, eol_found, refeed) = self
                 .read_body(stream, rem_len, is_in_tail, buf)
-                .with_context(|| format!("failed to parse array at {}", &self.cache.format(false)))?;
+                .with_context(|| format!("failed to parse array at {}", self.cache.format(false)))?;
 
             rem_len -= fwd;
             is_in_tail = delim_found;

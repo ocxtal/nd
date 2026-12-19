@@ -227,15 +227,15 @@ mod tests {
     test!(test_cut_all_at_once, test_stream_all_at_once);
 
     fn gen_pattern(len: usize, count: usize) -> (Vec<u8>, String, Vec<u8>) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         // first generate random slices
         let mut s = String::new();
         let mut v = Vec::new();
 
         for _ in 0..count {
-            let pos1 = rng.gen_range(0..len);
-            let pos2 = rng.gen_range(0..len);
+            let pos1 = rng.random_range(0..len);
+            let pos2 = rng.random_range(0..len);
             if pos1 == pos2 {
                 continue;
             }
@@ -246,8 +246,8 @@ mod tests {
             let anchor_range = if start < len / 2 { 1 } else { 4 };
 
             // gen anchors and format string
-            let dup = rng.gen_range(0..10) == 0;
-            let mut push = || match rng.gen_range(0..anchor_range) {
+            let dup = rng.random_range(0..10) == 0;
+            let mut push = || match rng.random_range(0..anchor_range) {
                 0 => s.push_str(&format!("s+{start}..s+{end},")),
                 1 => s.push_str(&format!("s+{}..e-{},", start, len - end)),
                 2 => s.push_str(&format!("e-{}..s+{},", len - start, end)),
@@ -277,7 +277,7 @@ mod tests {
         }
 
         // generate random string
-        let t = (0..len).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+        let t = (0..len).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
         // slice and concatenate the string
         let mut u = Vec::new();
