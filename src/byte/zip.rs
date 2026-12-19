@@ -416,12 +416,12 @@ mod tests {
     test_clamped!(test_zip_clampled_all_at_once, test_stream_all_at_once);
 
     fn gen_pattern(word_size: usize, len: usize, count: usize, clamp: bool) -> (Vec<Vec<u8>>, Vec<u8>) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         // first generate random bytes for the sources
         let mut srcs = Vec::new();
         for _ in 0..count {
-            let s = (0..len).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+            let s = (0..len).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
             srcs.push(s);
         }
 
