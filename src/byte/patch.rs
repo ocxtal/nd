@@ -112,6 +112,10 @@ impl ByteStream for PatchStream {
 
             let is_eof = loop {
                 if rem_len == 0 {
+                    // reached the end of the original stream; apply insertions anchored exactly at the end
+                    while self.patch.offset == self.offset {
+                        self.patch.feed(self.offset, buf)?;
+                    }
                     break true;
                 }
 
@@ -205,6 +209,8 @@ mod tests {
                 test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 04 | 00\n", [0x80u8, 0x81, 0]);
 
                 test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 00 | 00 01 02\n", [0x80u8, 0x81, 0, 1, 2, 0x82, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0004 00 | 00 01 02\n", [0x80u8, 0x81, 0x82, 0x83, 0, 1, 2]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0005 00 | 00 01 02\n", [0x80u8, 0x81, 0x82, 0x83]);
                 test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 03 | 00 01 02\n", [0u8, 1, 2, 0x83]);
                 test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 04 | 00 01 02\n", [0x80u8, 0x81, 0, 1, 2]);
 
