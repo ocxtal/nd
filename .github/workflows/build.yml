@@ -46,8 +46,8 @@ jobs:
       - if: steps.changes.outputs.md == 'true'
         name: "Determine MSRV"
         run: |
-          cargo-msrv --log-target=stdout --log-level=debug
-          cargo-msrv --output-format=minimal > msrv.txt
+          cargo-msrv find --log-target=stdout --log-level=debug
+          cargo-msrv find --output-format=minimal > msrv.txt
 
       # rebuild nd for use in sanity check of examples; then check examples and links
       - if: steps.changes.outputs.md == 'true'

@@ -93,8 +93,8 @@ $ cargo install --git https://github.com/ocxtal/nd.git
 It's tested with the latest Ubuntu Linux for {x86\_64, aarch64} x {stable, nightly} for now. The minimum supported Rust version for the stable toolchain is:
 
 ```console
-$ cargo msrv --output-format=minimal
-1.85.0
+$ cargo msrv find --output-format=minimal
+1.85.1
 ```
 
 ## Options and pipeline structure
