@@ -31,7 +31,7 @@ use std::ops::Range;
 use crate::params::MARGIN_SIZE;
 
 #[cfg(test)]
-use rand::Rng;
+use rand::RngExt;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Segment {
@@ -90,7 +90,7 @@ pub fn test_segment_random_len<F>(pattern: &[u8], slicer: &F, expected: &[Segmen
 where
     F: Fn(&[u8]) -> Box<dyn SegmentStream>,
 {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut src = slicer(pattern);
     let mut prev_is_eof = false;
     let mut prev_len = 0;
@@ -128,7 +128,7 @@ where
             spos.push(s.pos as isize);
         }
 
-        let bytes_to_consume = rng.gen_range(1..=std::cmp::max(1, max_consume));
+        let bytes_to_consume = rng.random_range(1..=std::cmp::max(1, max_consume));
         let (len_fwd, count_fwd) = src.consume(bytes_to_consume).unwrap();
 
         prev_is_eof = is_eof;
@@ -150,7 +150,7 @@ pub fn test_segment_occasional_consume<F>(pattern: &[u8], slicer: &F, expected: 
 where
     F: Fn(&[u8]) -> Box<dyn SegmentStream>,
 {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut src = slicer(pattern);
     let mut prev_is_eof = false;
     let mut prev_len = 0;
@@ -181,7 +181,7 @@ where
         // pos must be weak-monotonic increasing in one fill_segment_buf unit
         assert!(segments.windows(2).all(|x| x[0].pos <= x[1].pos));
 
-        if rng.gen::<bool>() {
+        if rng.random::<bool>() {
             continue;
         }
 
