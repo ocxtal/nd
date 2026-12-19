@@ -31,7 +31,7 @@ use anyhow::Result;
 use crate::params::{BLOCK_SIZE, MARGIN_SIZE};
 
 #[cfg(test)]
-use rand::Rng;
+use rand::RngExt;
 
 pub trait ByteStream: Send {
     fn fill_buf(&mut self, request: usize) -> Result<(bool, usize)>;
@@ -61,7 +61,7 @@ where
 {
     let expected_len = expected.len();
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut src = src;
     let mut v = Vec::new();
 
@@ -78,7 +78,7 @@ where
         let stream = src.as_slice();
         assert!(stream.len() >= len + MARGIN_SIZE);
 
-        let consume: usize = rng.gen_range(1..=std::cmp::min(len, 2 * BLOCK_SIZE));
+        let consume: usize = rng.random_range(1..=std::cmp::min(len, 2 * BLOCK_SIZE));
         v.extend_from_slice(&stream[..consume]);
         src.consume(consume);
     }
@@ -95,7 +95,7 @@ where
 {
     let expected_len = expected.len();
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut src = src;
     let mut v = Vec::new();
 
@@ -109,7 +109,7 @@ where
             assert!(is_eof);
             break;
         }
-        if rng.gen::<bool>() {
+        if rng.random::<bool>() {
             src.consume(0);
             continue;
         }
@@ -176,7 +176,7 @@ where
 #[cfg(test)]
 pub mod tester {
     pub use crate::params::{BLOCK_SIZE, MARGIN_SIZE};
-    pub use rand::Rng;
+    pub use rand::RngExt;
     pub use std::io::Read;
 
     // n-times repetition of the pattern
@@ -197,13 +197,13 @@ pub mod tester {
     where
         T: Sized + Read,
     {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let mut src = src;
         let mut v = Vec::new();
 
         // equivalent to Read::read_to_end except that the chunk length is ramdom
         loop {
-            let cap: usize = rng.gen_range(1..=2 * BLOCK_SIZE);
+            let cap: usize = rng.random_range(1..=2 * BLOCK_SIZE);
             let len = v.len();
             v.resize(len + cap, 0);
 
