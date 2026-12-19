@@ -54,7 +54,7 @@ impl PatchFeeder {
             return Err(anyhow!(
                 "patch records must not overlap each other (offset = {}, between {})",
                 offset + span,
-                &self.src.format_cache(true)
+                self.src.format_cache(true)
             ));
         }
         Ok(span)
