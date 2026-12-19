@@ -112,8 +112,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let pattern = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 $inner(TeeStream::new(Box::new(MockSource::new(&pattern))), &pattern);
             }
@@ -128,8 +128,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let pattern = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
                 loop {
@@ -137,7 +137,7 @@ mod tests {
                     if is_eof && len == 0 {
                         break;
                     }
-                    stream.consume(rng.gen_range(1..=len));
+                    stream.consume(rng.random_range(1..=len));
                 }
 
                 $inner(stream.spawn_reader(), &pattern);
@@ -153,8 +153,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let pattern = (0..32 * 1024).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let pattern = (0..32 * 1024).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 let mut stream = TeeStream::new(Box::new(MockSource::new(&pattern)));
                 let mut reader = stream.spawn_reader();
@@ -162,7 +162,7 @@ mod tests {
 
                 while offset < pattern.len() {
                     let base = offset;
-                    let tail = rng.gen_range(base + 1..=std::cmp::min(pattern.len(), base + 1024));
+                    let tail = rng.random_range(base + 1..=std::cmp::min(pattern.len(), base + 1024));
 
                     while offset < tail {
                         let (_, len) = stream.fill_buf(1).unwrap();
