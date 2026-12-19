@@ -276,17 +276,22 @@ fn test_parse_hex_body_consistency() {
         }
         input.resize(input.len() + 256, b'\n');
 
-        for is_in_tail in [false, true] {
-            let mut expected = [0; 256];
-            let mut actual = [0; 256];
-            let e = parse_hex_body_naive(is_in_tail, &input, &mut expected);
-            let a = parse_hex_body(is_in_tail, &input, &mut actual);
+        macro_rules! test {
+            ( $is_in_tail: expr ) => {{
+                let mut expected = [0; 256];
+                let mut actual = [0; 256];
+                let e = parse_hex_body_naive($is_in_tail, &input, &mut expected);
+                let a = parse_hex_body($is_in_tail, &input, &mut actual);
 
-            assert_eq!(a, e, "{:?}", std::str::from_utf8(&input[..4 * 48]).unwrap());
-            if let Some((_, n_elems)) = e {
-                assert_eq!(&actual[..n_elems], &expected[..n_elems]);
-            }
+                assert_eq!(a, e, "{:?}", std::str::from_utf8(&input[..4 * 48]).unwrap());
+                if let Some((_, n_elems)) = e {
+                    assert_eq!(&actual[..n_elems], &expected[..n_elems]);
+                }
+            }};
         }
+
+        test!(false);
+        test!(true);
     }
 }
 
