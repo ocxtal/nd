@@ -215,7 +215,7 @@ impl ConstSegments {
     }
 
     fn count_segments(&self, len: usize) -> usize {
-        (len + self.pitch - 1) / self.pitch
+        len.div_ceil(self.pitch)
     }
 
     fn min_fill_len(&self) -> usize {
