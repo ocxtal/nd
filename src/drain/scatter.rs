@@ -31,7 +31,7 @@ impl Drain {
         }
 
         let file = template.render(|_, _| 0)?;
-        let file = OpenOptions::new().read(false).write(true).create(true).open(file)?;
+        let file = OpenOptions::new().read(false).write(true).create(true).truncate(true).open(file)?;
         Ok(Drain::File(file))
     }
 }
@@ -59,8 +59,8 @@ impl ScatterContext {
                     _ => 0,
                 })?;
 
-                let mut file = if self.files.get(&file).is_some() {
-                    OpenOptions::new().read(false).write(true).append(true).open(file)?
+                let mut file = if self.files.contains(&file) {
+                    OpenOptions::new().read(false).append(true).open(file)?
                 } else {
                     self.files.insert(file.to_string());
                     OpenOptions::new().read(false).write(true).create(true).truncate(true).open(file)?
