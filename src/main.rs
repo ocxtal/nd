@@ -12,8 +12,8 @@ mod text;
 
 use anyhow::{anyhow, Context, Result};
 use clap::{ColorChoice, CommandFactory, FromArgMatches, Parser};
-use std::fs::File;
 use std::io::{IsTerminal, Read, Write};
+use std::path::Path;
 use std::process::{Child, Stdio};
 
 use byte::ByteStream;
@@ -157,16 +157,31 @@ fn main_impl(command: &mut clap::Command) -> Result<()> {
         inputs.sort();
         inputs.dedup();
 
+        if args.pipeline.count_stdin() > 0 && inputs.len() > 1 {
+            return Err(anyhow!(
+                "stdin (\"-\" or \"/dev/stdin\") for --patch or --guide can't be shared among multiple files in the --inplace mode"
+            ));
+        }
+
         for input in inputs.windows(1) {
             let sources = build_sources(input)?;
 
-            let tmpfile = format!("{}.tmp", input[0]);
-            let drain = Box::new(File::create(&tmpfile)?);
+            // create a temporary file in the same directory so that it can be renamed to the original
+            let path = Path::new(&input[0]);
+            let dir = match path.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir,
+                _ => Path::new("."),
+            };
+            let tmpfile = tempfile::NamedTempFile::new_in(dir)?;
+            let permissions = std::fs::metadata(path)?.permissions();
+            let drain = Box::new(tmpfile.reopen()?);
 
             let stream = pipeline.spawn_stream(sources)?;
             consume_stream(stream, drain)?;
 
-            std::fs::rename(&tmpfile, &input[0])?;
+            // the temporary file is removed when dropped without being persisted (on error)
+            std::fs::set_permissions(tmpfile.path(), permissions)?;
+            tmpfile.persist(path)?;
         }
     } else {
         let inputs = if args.inputs.is_empty() {
@@ -203,12 +218,15 @@ fn build_sources(files: &[String]) -> Result<Vec<Box<dyn Read + Send>>> {
 }
 
 fn build_drain(pager: &Option<String>) -> Result<(Option<Child>, Box<dyn Write>)> {
-    let pager = pager.clone().or_else(|| std::env::var("PAGER").ok());
+    let pager = pager
+        .clone()
+        .or_else(|| std::env::var("PAGER").ok())
+        .filter(|x| !x.trim().is_empty());
     if pager.is_none() && !std::io::stdout().is_terminal() {
         return Ok((None, Box::new(std::io::stdout())));
     }
 
-    let pager = pager.unwrap_or_else(|| "less -S -F".to_string());
+    let pager = pager.unwrap_or_else(|| "less -S -F -X".to_string());
     let args: Vec<_> = pager.as_str().split_whitespace().collect();
     let mut child = std::process::Command::new(args[0]).args(&args[1..]).stdin(Stdio::piped()).spawn()?;
 

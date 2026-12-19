@@ -116,6 +116,30 @@ fn test_parse_hex_single() {
     test_parse_hex_single_impl(&parse_hex_single);
 }
 
+#[test]
+fn test_text_parser_dec() {
+    macro_rules! test {
+        ( $input: expr, $expected_ret: expr, $expected_arr: expr ) => {{
+            let input = Box::new(MockSource::new($input));
+            let mut parser = TextParser::new(input, &InoutFormat::from_str("d").unwrap());
+            let mut buf = Vec::new();
+            let ret = parser.read_line(&mut buf).unwrap();
+            assert_eq!(ret, $expected_ret);
+            assert_eq!(&buf, $expected_arr);
+        }};
+    }
+
+    test!(b"0 3\n", Some((0, 3)), &[]);
+    test!(b"16 3\n", Some((16, 3)), &[]);
+    test!(b"16 3", Some((16, 3)), &[]);
+    test!(b"16 3 | 10 11 12\n", Some((16, 3)), &[0x10, 0x11, 0x12]);
+    test!(b"18446744073709551615 1 | 41\n", Some((usize::MAX, 1)), &[0x41]);
+
+    let input = Box::new(MockSource::new(b"18446744073709551616 1 | 41\n"));
+    let mut parser = TextParser::new(input, &InoutFormat::from_str("d").unwrap());
+    assert!(parser.read_line(&mut Vec::new()).is_err());
+}
+
 #[allow(unreachable_code)]
 pub fn parse_hex_body(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Option<((usize, usize), usize)> {
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -138,8 +162,8 @@ fn test_parse_hex_body_impl(f: &dyn Fn(bool, &[u8], &mut [u8]) -> Option<((usize
             let mut buf = [0; 256];
             let counts = f(false, &input, &mut buf);
             assert_eq!(counts, $expected_counts);
-            if counts.is_some() {
-                assert_eq!(&buf[..counts.unwrap().1], $expected_arr);
+            if let Some((_, n_elems)) = counts {
+                assert_eq!(&buf[..n_elems], $expected_arr);
             }
         }};
     }
@@ -205,6 +229,23 @@ fn test_parse_hex_body_impl(f: &dyn Fn(bool, &[u8], &mut [u8]) -> Option<((usize
     test!("48 b1 e3 9c    ac a3 27 c9 65 48 50 2b b7 bb 6b|H......'.eHP+..k\n", [0x48u8, 0xb1, 0xe3, 0x9c], Some(((64, 47), 4)));
     test!("            98                48 50 2b b7 bb 6b     |H......'.eHP+..k\n", [], Some(((69, 52), 0)));
 
+    // after a null column
+    test!("48    zz 11\n", [0x48u8], Some(((11, 11), 1)));
+    test!("48    zz 11 | H.\n", [0x48u8], Some(((16, 12), 1)));
+    test!("48 b1     e3 9c 98 ac a3 27 c9 65 48 50 2b b7 bb 6b 48 b1 e3\n", [0x48u8, 0xb1], Some(((60, 60), 2)));
+    test!("48 b1 e3 9c 98 ac a3 27 c9 65 48 50 2b b7 bb 6b    b1 e3 9c 98 ac a3 27 c9 65 48 50 2b b7 bb 6b 48 b1\n", &e[..16], Some(((101, 101), 16)));
+
+    // separators
+    test!("00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00Z11\n", [], None);
+    test!("00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00Z11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 11\n", [], None);
+    test!("00 11Z\n", [], None);
+    test!("00 11Z| H.\n", [], None);
+
+    // ':' and '\n'
+    test!("00 :: 11\n", [], None);
+    test!("00 : 11\n", [], None);
+    test!("00 11 ::\n", [], None);
+
     // already in the tail margin
     macro_rules! test {
         ( $input: expr, $expected_arr: expr, $expected_counts: expr ) => {{
@@ -213,8 +254,8 @@ fn test_parse_hex_body_impl(f: &dyn Fn(bool, &[u8], &mut [u8]) -> Option<((usize
             let mut buf = [0; 256];
             let counts = f(true, &input, &mut buf);
             assert_eq!(counts, $expected_counts);
-            if counts.is_some() {
-                assert_eq!(&buf[..counts.unwrap().1], $expected_arr);
+            if let Some((_, n_elems)) = counts {
+                assert_eq!(&buf[..n_elems], $expected_arr);
             }
         }};
     }
@@ -235,6 +276,47 @@ fn test_parse_hex_body() {
 
     test_parse_hex_body_impl(&parse_hex_body_naive);
     test_parse_hex_body_impl(&parse_hex_body);
+}
+
+#[test]
+fn test_parse_hex_body_consistency() {
+    use rand::RngExt;
+
+    let mut rng = rand::rng();
+    let columns: [&[u8]; 8] = [b"48 ", b"b1 ", b"   ", b"Ab ", b"  ", b"4", b"| ", b"\n"];
+    let chars = b"0aF g:|\nZ ";
+
+    for _ in 0..10000 {
+        let mut input = Vec::new();
+        while input.len() < 4 * 48 + 16 {
+            if rng.random_range(0..8) == 0 {
+                input.push(chars[rng.random_range(0..chars.len())]);
+            } else {
+                input.extend_from_slice(columns[rng.random_range(0..columns.len() - 3)]);
+            }
+            if rng.random_range(0..64) == 0 {
+                input.extend_from_slice(columns[rng.random_range(0..columns.len())]);
+            }
+        }
+        input.resize(input.len() + 256, b'\n');
+
+        macro_rules! test {
+            ( $is_in_tail: expr ) => {{
+                let mut expected = [0; 256];
+                let mut actual = [0; 256];
+                let e = parse_hex_body_naive($is_in_tail, &input, &mut expected);
+                let a = parse_hex_body($is_in_tail, &input, &mut actual);
+
+                assert_eq!(a, e, "{:?}", std::str::from_utf8(&input[..4 * 48]).unwrap());
+                if let Some((_, n_elems)) = e {
+                    assert_eq!(&actual[..n_elems], &expected[..n_elems]);
+                }
+            }};
+        }
+
+        test!(false);
+        test!(true);
+    }
 }
 
 type ParseSingle = fn(&[u8]) -> Option<(u64, usize)>;
@@ -278,10 +360,13 @@ impl LineCache {
                 return;
             }
 
+            let is_truncated = len == 32;
+            let len = if is_truncated { len - 1 } else { len };
+
             v.push('"');
-            v.push_str(unsafe { std::str::from_utf8_unchecked(&input[..len]) });
-            if len == 32 {
-                v.pop();
+            // the input may contain arbitrary bytes
+            v.push_str(&String::from_utf8_lossy(&input[..len]));
+            if is_truncated {
                 v.push_str("...");
             }
             v.push('"');
@@ -334,6 +419,18 @@ fn test_line_cache() {
     );
 }
 
+#[test]
+fn test_text_parser_non_utf8_err() {
+    let input = Box::new(MockSource::new(b"\xff\xfe\xc3 0000 01\n"));
+    let mut parser = TextParser::new(input, &InoutFormat::from_str("xxx").unwrap());
+    let mut buf = Vec::new();
+    let err = parser.read_line(&mut buf).unwrap_err();
+    assert_eq!(
+        format!("{err}"),
+        "failed to parse the header at record \"\u{fffd}\u{fffd}\u{fffd} 0000 01\""
+    );
+}
+
 pub struct TextParser {
     src: Box<dyn ByteStream>,
 
@@ -379,7 +476,7 @@ impl TextParser {
         let parse_body = match &format.body {
             ColumnFormat::None => parse_hex_body, // TODO: parse_none_body
             ColumnFormat::Hexadecimal => parse_hex_body,
-            _ => panic!("unsupported parser for header.body: {:?}", format.span),
+            _ => panic!("unsupported parser for header.body: {:?}", format.body),
         };
 
         TextParser {

@@ -268,6 +268,10 @@ impl Pipeline {
         };
         nodes.push(node);
 
+        if m.inplace && !written_back && m.patch_back.is_none() {
+            return Err(anyhow!("--inplace can't be used with --output to a file."));
+        }
+
         // special handling for input / output formats
         let default_in_signature = "b";
         let default_out_signature = if m.inplace && written_back { "b" } else { "xxx" };
@@ -281,6 +285,21 @@ impl Pipeline {
             .clone()
             .unwrap_or_else(|| InoutFormat::from_str_with_columns(default_out_signature, cols).unwrap());
         let patch_format = InoutFormat::from_str_with_columns("xxx", cols).unwrap();
+
+        let unsupported = |kind: &str, x: &InoutFormat| {
+            anyhow!(
+                "unsupported {kind} format (offset: {:?}, span: {:?}, body: {:?})",
+                x.offset,
+                x.span,
+                x.body
+            )
+        };
+        if !in_format.is_parsable() {
+            return Err(unsupported("input", &in_format));
+        }
+        if !out_format.is_formattable() {
+            return Err(unsupported("output", &out_format));
+        }
 
         // background byte
         let filler = match m.filler {
@@ -384,7 +403,9 @@ impl Pipeline {
                     (cache, NodeInstance::Segment(next))
                 }
                 (Slice(exprs), NodeInstance::Byte(prev)) => {
-                    let next = Box::new(RangeSlicer::new(prev, exprs)?);
+                    // --invert, --extend, and --patch-back need the stream up to the actual end
+                    let stop_early = !self.nodes.iter().any(|x| matches!(x, Bridge(_) | Extend(_) | PatchBack(_)));
+                    let next = Box::new(RangeSlicer::new(prev, exprs, stop_early)?);
                     (cache, NodeInstance::Segment(next))
                 }
                 (Guide(file), NodeInstance::Byte(prev)) => {
@@ -530,6 +551,38 @@ mod tests {
             [b"0004 0004 | 31 32 33 34\n000a 0000 | 61 62 63".as_slice()],
             b"\n\n\n\n1234\n\nabc"
         );
+
+        test!("nd --out-format=b --slice=2..4", [b"0123456789".as_slice()], b"23");
+        test!(
+            "nd --out-format=b --slice=2..4 --invert=s..e",
+            [b"0123456789".as_slice()],
+            b"01456789"
+        );
+        test!(
+            "nd --out-format=b --slice=2..4 --extend=s..e+3",
+            [b"0123456789".as_slice()],
+            b"23456"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_unsupported_format() {
+        macro_rules! test {
+            ( $args: expr ) => {
+                let args = PipelineArgs::try_parse_from($args.split_whitespace());
+                assert!(args.is_err() || Pipeline::from_args(&args.unwrap()).is_err(), "{:?}", $args);
+            };
+        }
+
+        test!("nd --in-format=,");
+        test!("nd --in-format=x,");
+        test!("nd --out-format=,");
+        test!("nd --in-format=x,x,d");
+        test!("nd --in-format=b,b,b");
+        test!("nd --in-format=@x");
+        test!("nd --out-format=x,x,b");
+        test!("nd --out-format=n,x,x");
+        test!("nd --out-format=@x");
     }
 }
 
