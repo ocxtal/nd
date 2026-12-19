@@ -4,9 +4,11 @@
 
 pub mod formatter;
 pub mod parser;
+mod unpacker;
 
 pub use self::formatter::TextFormatter;
 
+use self::unpacker::Unpacker;
 use anyhow::{anyhow, Result};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,7 +32,10 @@ impl ColumnFormat {
             (b'b', false) => Ok(ColumnFormat::Binary),
             (b'd', false) => Ok(ColumnFormat::Decimal),
             (b'x', false) => Ok(ColumnFormat::Hexadecimal),
-            (b'@' | b'=' | b'<' | b'>' | b'!', true) => Ok(ColumnFormat::Struct(s.to_string())),
+            (b'@' | b'=' | b'<' | b'>' | b'!', true) => {
+                Unpacker::new(s)?;
+                Ok(ColumnFormat::Struct(s.to_string()))
+            }
             _ => Err(anyhow!("unrecognized input/output format specifier: {s:?}")),
         }
     }
@@ -101,7 +106,7 @@ impl InoutFormat {
         use ColumnFormat::*;
 
         let is_header_parsable = |x: &ColumnFormat| matches!(x, None | Decimal | Hexadecimal);
-        let is_body_parsable = |x: &ColumnFormat| matches!(x, None | Hexadecimal);
+        let is_body_parsable = |x: &ColumnFormat| matches!(x, None | Hexadecimal | Struct(_));
 
         self.is_binary() || (is_header_parsable(&self.offset) && is_header_parsable(&self.span) && is_body_parsable(&self.body))
     }
@@ -112,7 +117,9 @@ impl InoutFormat {
         self.is_binary()
             || matches!(
                 (&self.offset, &self.span, &self.body),
-                (Hexadecimal, Hexadecimal, Hexadecimal) | (None, None, Hexadecimal) | (Decimal, Decimal, Hexadecimal)
+                (Hexadecimal, Hexadecimal, Hexadecimal | Struct(_))
+                    | (None, None, Hexadecimal | Struct(_))
+                    | (Decimal, Decimal, Hexadecimal | Struct(_))
             )
     }
 }

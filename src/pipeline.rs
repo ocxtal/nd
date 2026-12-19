@@ -563,6 +563,18 @@ mod tests {
             [b"0123456789".as_slice()],
             b"23456"
         );
+
+        test!(
+            "nd --out-format=x,x,<hh --width=4",
+            [b"\x01\x00\xfe\xff\x03\x00\x04\x00".as_slice()],
+            b"000000000000 0004 | 1 -2 | ....\n000000000004 0004 | 3 4 | ....\n"
+        );
+        test!("nd --out-format=d,d,>H --width=2", [b"\x01\x02".as_slice()], b"0 2 | 258 | ..\n");
+        test!(
+            "nd --out-format=b --in-format=x,x,<hh",
+            [b"0000 0004 | 1 -2 | ....\n0004 0004 | 3 4\n".as_slice()],
+            b"\x01\x00\xfe\xff\x03\x00\x04\x00"
+        );
     }
 
     #[test]
@@ -583,6 +595,8 @@ mod tests {
         test!("nd --out-format=x,x,b");
         test!("nd --out-format=n,x,x");
         test!("nd --out-format=@x");
+        test!("nd --out-format=<h,x,x");
+        test!("nd --in-format=x,x,<n");
     }
 }
 

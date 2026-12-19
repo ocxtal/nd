@@ -17,6 +17,7 @@ use x86_64::*;
 mod naive;
 use naive::*;
 
+use super::unpacker::Unpacker;
 use super::{ColumnFormat, InoutFormat};
 use crate::byte::ByteStream;
 use crate::filluninit::FillUninit;
@@ -438,6 +439,7 @@ pub struct TextParser {
     parse_offset: ParseSingle,
     parse_span: ParseSingle,
     parse_body: ParseBody,
+    unpacker: Option<Unpacker>,
 
     cache: LineCache,
 }
@@ -460,7 +462,12 @@ impl TextParser {
         let parse_body = match &format.body {
             ColumnFormat::None => parse_hex_body, // TODO: parse_none_body
             ColumnFormat::Hexadecimal => parse_hex_body,
+            ColumnFormat::Struct(_) => parse_hex_body, // unused; parsed by the unpacker
             _ => panic!("unsupported parser for header.body: {:?}", format.body),
+        };
+        let unpacker = match &format.body {
+            ColumnFormat::Struct(sig) => Some(Unpacker::new(sig).unwrap()),
+            _ => None,
         };
 
         TextParser {
@@ -468,6 +475,7 @@ impl TextParser {
             parse_offset,
             parse_span,
             parse_body,
+            unpacker,
             cache: LineCache::new(),
         }
     }
@@ -566,6 +574,31 @@ impl TextParser {
         }
     }
 
+    fn read_struct_body_to_eol(&mut self, buf: &mut Vec<u8>) -> Result<()> {
+        let mut line = Vec::new();
+        loop {
+            let (is_eof, len) = self.src.fill_buf(BLOCK_SIZE)?;
+            let stream = &self.src.as_slice()[..len];
+
+            if let Some(pos) = memchr::memchr(b'\n', stream) {
+                line.extend_from_slice(&stream[..pos]);
+                self.src.consume(pos + 1);
+                break;
+            }
+            line.extend_from_slice(stream);
+            self.src.consume(len);
+
+            if is_eof {
+                break;
+            }
+        }
+
+        let unpacker = self.unpacker.as_ref().unwrap();
+        unpacker
+            .pack(&line, buf)
+            .with_context(|| format!("failed to parse struct at {}", self.cache.format(false)))
+    }
+
     pub fn read_line(&mut self, buf: &mut Vec<u8>) -> Result<Option<(usize, usize)>> {
         // "<offset (up to 16 digits)> <span (up to 16 digits)> | " fits in this length
         const MAX_HEADER_LEN: usize = 64;
@@ -612,7 +645,11 @@ impl TextParser {
         }
 
         self.src.consume(fwd + 3);
-        self.read_body_to_eol(buf)?;
+        if self.unpacker.is_some() {
+            self.read_struct_body_to_eol(buf)?;
+        } else {
+            self.read_body_to_eol(buf)?;
+        }
         Ok(Some((offset, span)))
     }
 }

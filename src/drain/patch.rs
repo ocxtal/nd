@@ -67,7 +67,7 @@ fn feed_patch(mut patch: Box<dyn SegmentStream>, formatter: TextFormatter, mut w
         }
 
         let (stream, segments) = patch.as_slices();
-        formatter.format_segments(offset, stream, &segments[skip..count], &mut buf);
+        formatter.format_segments(offset, stream, &segments[skip..count], &mut buf)?;
         skip = count;
 
         let (bytes, count) = patch.consume(max_consume)?;
