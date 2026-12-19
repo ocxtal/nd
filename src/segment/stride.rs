@@ -17,6 +17,9 @@ pub struct ConstSlicerParams {
 
 impl ConstSlicerParams {
     pub fn from_raw(pitch: usize, expr: Option<&str>) -> Result<Self> {
+        if pitch == 0 {
+            return Err(anyhow!("slice width must be > 0"));
+        }
         let pitch = pitch as isize;
 
         // parse mapper (if it results in an empty slice it's an error)
@@ -87,6 +90,8 @@ fn test_const_slicer_params() {
     // clips
     test!(16, Some("s..e - 4"), ((0, -11), 16, 12));
     test!(16, Some("s + 4..e"), ((4, -11), 16, 12));
+
+    assert!(ConstSlicerParams::from_raw(0, None).is_err());
 
     // FIXME: we need another parameter to handle tail clipping properly
 }
@@ -215,11 +220,11 @@ impl ConstSegments {
     }
 
     fn count_segments(&self, len: usize) -> usize {
-        (len + self.pitch - 1) / self.pitch
+        len.div_ceil(self.pitch)
     }
 
     fn min_fill_len(&self) -> usize {
-        std::cmp::max(self.span, self.init_state.min_bytes_to_escape) + self.tail_reserved_bytes
+        std::cmp::max(self.span, self.init_state.min_bytes_to_escape) + self.tail_reserved_bytes + 1
     }
 
     fn get_next_tail(&mut self) -> usize {
@@ -652,8 +657,8 @@ mod tests {
         ( $name: ident, $inner: ident ) => {
             #[test]
             fn $name() {
-                let mut rng = rand::thread_rng();
-                let s = (0..5 * 255 * 257).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+                let mut rng = rand::rng();
+                let s = (0..5 * 255 * 257).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
                 $inner(&s, &bind_closed!((0, 0), 1, 1), &gen_slices((0, 0), 1, 1, s.len()));
                 $inner(&s, &bind_closed!((0, 0), 31, 109), &gen_slices((0, 0), 31, 109, s.len()));

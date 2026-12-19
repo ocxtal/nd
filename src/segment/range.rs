@@ -105,16 +105,21 @@ pub struct RangeSlicer {
     max_consume: usize,  // in #bytes
     segments: Vec<Segment>,
     cutter: Cutter,
+
+    // report EOF right after the last slice instead of forwarding the rest of the stream;
+    // must be false if a downstream node depends on the actual stream length
+    stop_early: bool,
 }
 
 impl RangeSlicer {
-    pub fn new(src: Box<dyn ByteStream>, exprs: &str) -> Result<Self> {
+    pub fn new(src: Box<dyn ByteStream>, exprs: &str, stop_early: bool) -> Result<Self> {
         Ok(RangeSlicer {
             src,
             src_consumed: 0,
             max_consume: 0,
             segments: Vec::new(),
             cutter: Cutter::from_str(exprs)?,
+            stop_early,
         })
     }
 }
@@ -122,15 +127,16 @@ impl RangeSlicer {
 impl SegmentStream for RangeSlicer {
     fn fill_segment_buf(&mut self) -> Result<(bool, usize, usize, usize)> {
         let (is_eof, bytes) = self.src.fill_buf(BLOCK_SIZE)?;
-        self.max_consume = self.cutter.accumulate(self.src_consumed, is_eof, bytes, &mut self.segments)?;
+        let max_consume = self.cutter.accumulate(self.src_consumed, is_eof, bytes, &mut self.segments)?;
 
-        let (is_eof, bytes, max_consume) = if self.cutter.is_empty() {
-            let bytes = self.segments.last().map_or(0, |x| x.tail());
-            let max_consume = std::cmp::min(bytes, self.max_consume);
+        let (is_eof, bytes, max_consume) = if self.stop_early && self.cutter.is_empty() {
+            let bytes = self.segments.last().map_or(self.max_consume, |x| x.tail());
+            let max_consume = std::cmp::min(bytes, max_consume);
             (true, bytes, max_consume)
         } else {
-            (is_eof, bytes, self.max_consume)
+            (is_eof, bytes, max_consume)
         };
+        self.max_consume = max_consume;
 
         Ok((is_eof, bytes, self.segments.len(), max_consume))
     }
@@ -169,7 +175,7 @@ mod tests {
         ( $exprs: expr ) => {
             |pattern: &[u8]| -> Box<dyn SegmentStream> {
                 let src = Box::new(MockSource::new(pattern));
-                Box::new(RangeSlicer::new(src, $exprs).unwrap())
+                Box::new(RangeSlicer::new(src, $exprs, true).unwrap())
             }
         };
     }
@@ -240,6 +246,8 @@ mod tests {
                     &[(3..11).into(), (10..16).into()],
                 );
                 $inner(b"abcdefghijklmnopqrstu", &bind!("s..s + 23, e - 28..e"), &[(0..21).into()]);
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s"), &[]);
+                $inner(b"abcdefghijklmnopqrstu", &bind!("e - 4..s, s + 1..s + 3"), &[(1..3).into()]);
             }
         };
     }
@@ -249,14 +257,14 @@ mod tests {
     test!(test_range_occasional_consume, test_segment_occasional_consume);
 
     fn gen_range(len: usize, count: usize) -> (String, Vec<Segment>) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         let mut s = String::new();
         let mut v = Vec::new();
 
         for _ in 0..count {
-            let pos1 = rng.gen_range(0..len);
-            let pos2 = rng.gen_range(0..len);
+            let pos1 = rng.random_range(0..len);
+            let pos2 = rng.random_range(0..len);
             if pos1 == pos2 {
                 continue;
             }
@@ -269,9 +277,9 @@ mod tests {
             let anchor_range = if start < len / 2 { 1 } else { 4 };
 
             // gen anchors and format string
-            let dup = rng.gen_range(0..10) == 0;
-            let mut push = || match rng.gen_range(0..anchor_range) {
-                0 => s.push_str(&format!("s+{}..s+{},", start, end)),
+            let dup = rng.random_range(0..10) == 0;
+            let mut push = || match rng.random_range(0..anchor_range) {
+                0 => s.push_str(&format!("s+{start}..s+{end},")),
                 1 => s.push_str(&format!("s+{}..e-{},", start, len - end)),
                 2 => s.push_str(&format!("e-{}..s+{},", len - start, end)),
                 _ => s.push_str(&format!("e-{}..e-{},", len - start, len - end)),
@@ -291,13 +299,13 @@ mod tests {
 
     macro_rules! test_long_impl {
         ( $inner: ident, $len: expr, $count: expr ) => {
-            let mut rng = rand::thread_rng();
-            let v = (0..$len).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+            let mut rng = rand::rng();
+            let v = (0..$len).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
             let (exprs, segments) = gen_range($len, $count);
 
             let bind = |x: &[u8]| -> Box<dyn SegmentStream> {
                 let stream = Box::new(MockSource::new(x));
-                Box::new(RangeSlicer::new(stream, &exprs).unwrap())
+                Box::new(RangeSlicer::new(stream, &exprs, true).unwrap())
             };
             $inner(&v, &bind, &segments);
         };
@@ -332,7 +340,7 @@ mod tests {
         ( $exprs: expr, $expected: expr ) => {
             let src = Box::new(std::fs::File::open("/dev/zero").unwrap());
             let src = Box::new(RawStream::new(src, 1, 0));
-            let mut src = Box::new(RangeSlicer::new(src, $exprs).unwrap());
+            let mut src = Box::new(RangeSlicer::new(src, $exprs, true).unwrap());
 
             let mut scanned = 0;
             let mut acc = 0;

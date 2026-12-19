@@ -9,18 +9,23 @@ use regex::bytes::{Match, Regex};
 pub struct RegexSlicer {
     src: Box<dyn SegmentStream>,
     matches: Vec<Segment>,
-    scanned: usize,
+
+    // #source segments that are not consumed in the source but already scanned
+    src_scanned: usize,
     re: Regex,
 }
 
 impl RegexSlicer {
-    pub fn new(src: Box<dyn SegmentStream>, pattern: &str) -> Self {
-        RegexSlicer {
+    pub fn new(src: Box<dyn SegmentStream>, pattern: &str) -> Result<Self> {
+        let matches = Vec::new();
+        let re = Regex::new(pattern)?;
+
+        Ok(RegexSlicer {
             src,
-            matches: Vec::new(),
-            scanned: 0,
-            re: Regex::new(pattern).unwrap(),
-        }
+            matches,
+            src_scanned: 0,
+            re,
+        })
     }
 }
 
@@ -36,16 +41,14 @@ impl SegmentStream for RegexSlicer {
         let (is_eof, bytes, count, max_consume) = self.src.fill_segment_buf()?;
 
         let (stream, segments) = self.src.as_slices();
-        for s in &segments[..count] {
-            if s.pos < self.scanned {
-                continue;
-            }
-
+        for s in &segments[self.src_scanned..count] {
             self.matches
                 .extend(self.re.find_iter(&stream[s.as_range()]).map(|x| to_segment(x, s.pos)));
         }
+        self.src_scanned = count;
 
-        self.scanned += bytes;
+        // matches from overlapping source segments may come out of order
+        self.matches.sort_by_key(|x| (x.pos, x.len));
 
         Ok((is_eof, bytes, self.matches.len(), max_consume))
     }
@@ -56,7 +59,8 @@ impl SegmentStream for RegexSlicer {
     }
 
     fn consume(&mut self, bytes: usize) -> Result<(usize, usize)> {
-        let (bytes, _) = self.src.consume(bytes)?;
+        let (bytes, src_count) = self.src.consume(bytes)?;
+        self.src_scanned -= src_count;
         if bytes == 0 {
             return Ok((0, 0));
         }
@@ -72,8 +76,6 @@ impl SegmentStream for RegexSlicer {
             m.pos -= bytes;
         }
 
-        self.scanned -= bytes;
-
         Ok((bytes, from))
     }
 }
@@ -88,7 +90,7 @@ mod tests {
             |input: &[u8]| -> Box<dyn SegmentStream> {
                 let src = Box::new(MockSource::new(input));
                 let src = Box::new(ConstSlicer::from_raw(src, (0, -3), (false, false), 4, 6));
-                Box::new(RegexSlicer::new(src, $pattern))
+                Box::new(RegexSlicer::new(src, $pattern).unwrap())
             }
         };
     }
@@ -108,6 +110,18 @@ mod tests {
                 $inner(b"abcdefabcd", &bind!("^abc"), &[(0..3).into()]);
                 $inner(b"abcdabcdab", &bind!("^abc"), &[(0..3).into(), (4..7).into()]);
                 $inner(b"cabcabcabc", &bind!("^abc"), &[(4..7).into()]);
+
+                // overlapping slices
+                $inner(
+                    b"aaaaaaaaaa",
+                    &bind!("^a|a$"),
+                    &[(0..1).into(), (4..5).into(), (5..6).into(), (9..10).into()],
+                );
+
+                // multiple chunks
+                let input = b"abcd".repeat(1000);
+                let expected = (0..1000).map(|i| (4 * i..4 * i + 3).into()).collect::<Vec<Segment>>();
+                $inner(&input, &bind!("abc"), &expected);
 
                 // TODO: we need a lot more...
             }

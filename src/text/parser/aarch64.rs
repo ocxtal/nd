@@ -2,6 +2,7 @@
 // @author Hajime Suzuki
 // @brief hex -> binary parser
 
+use super::naive::parse_hex_columns_naive;
 use core::arch::aarch64::*;
 
 unsafe fn vld2q_u8(arr: &[u8]) -> uint8x16x2_t {
@@ -77,11 +78,14 @@ unsafe fn to_hex(x: uint8x16_t) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
     //
     // note: this implementation recognizes '\n' (0x0a) and ' ' (0x20) as spaces
     //
-    let lb = [0x0bu8, 0, 0x21, 0x30, 0x41, 0, 0x61, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let lb = [0x0au8, 0, 0x20, 0x30, 0x41, 0, 0x61, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let lb = vld1q_u8(lb.as_ptr());
 
     let ub = [0x0au8, 0, 0x20, 0x3a, 0x47, 0, 0x67, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let ub = vld1q_u8(ub.as_ptr());
+
+    let sp = [0x0bu8, 0, 0x21, 0x3b, 0x47, 0, 0x67, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let sp = vld1q_u8(sp.as_ptr());
 
     let base = [
         0xffu8, 0xff, 0xff, 0x30, 0x37, 0xff, 0x57, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -91,12 +95,14 @@ unsafe fn to_hex(x: uint8x16_t) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
     let h = vshrq_n_u8(x, 4);
     let lb = vqtbl1q_u8(lb, h);
     let ub = vqtbl1q_u8(ub, h);
+    let sp = vqtbl1q_u8(sp, h);
     let base = vqtbl1q_u8(base, h);
 
     let l = vcgeq_u8(x, lb);
     let u = vcgeq_u8(x, ub);
+    let s = vcgeq_u8(x, sp);
     let is_valid = vbicq_u8(l, u);
-    let is_space = vbicq_u8(u, l);
+    let is_space = vbicq_u8(u, s);
 
     // '0' ~ '9' -> 0x00 ~ 0x09, 'A' ~ 'F' -> 0x0a ~ 0x0f, 'a' ~ 'f' -> 0x0a ~ 0x0f
     // and all the others -> 0x00
@@ -144,37 +150,14 @@ pub fn parse_hex_single_neon(src: &[u8]) -> Option<(u64, usize)> {
     unsafe { parse_hex_single_impl(vld2q_u8(src)) }
 }
 
-unsafe fn parse_multi(x: uint8x16x3_t, elems: usize, v: &mut [u8]) -> Option<usize> {
-    debug_assert!(elems <= 16);
-
-    let (xh, vh, sh) = to_hex(x.0);
-    let (xl, vl, sl) = to_hex(x.1);
-
-    let to_mask = |x: uint8x16_t| -> u64 {
-        let x = vreinterpretq_u64_u8(x);
-        let l = vgetq_lane_u64(x, 0);
-        let h = vgetq_lane_u64(x, 1);
-        let l = (l & 0x0102040810204080).overflowing_mul(0x0101010101010101).0 & 0xff00000000000000;
-        let h = (h & 0x0102040810204080).overflowing_mul(0x0101010101010101).0 & 0xff00000000000000;
-        (h >> 8) | l
-    };
-
-    // validation; we allow double-space columns (null)
-    // "   " ok
-    // "0  " ng
-    // " 0 " ng
-    // "00 " ok
-    let is_space = (to_mask(vceqq_u8(x.2, vdupq_n_u8(b' '))) >> 1) | 0x8000000000000000;
-    let is_null = to_mask(vandq_u8(sh, sl));
-    let is_valid = to_mask(vandq_u8(vh, vl));
-    let mask = 0xffffffffffffffff >> elems;
-
-    if (((is_valid | is_null) & is_space) | mask) != 0xffffffffffffffff {
-        return None;
-    }
+unsafe fn parse_16_columns(x: uint8x16x3_t, v: &mut [u8]) -> bool {
+    // parses 16 columns at once; returns false unless all of them are two hex digits followed by ' '
+    let (xh, vh, _) = to_hex(x.0);
+    let (xl, vl, _) = to_hex(x.1);
+    let vs = vceqq_u8(x.2, vdupq_n_u8(b' '));
 
     vst1q_u8(v.as_mut_ptr(), vorrq_u8(xl, vshlq_n_u8(xh, 4)));
-    Some((is_null | mask).leading_zeros() as usize)
+    vminvq_u8(vandq_u8(vandq_u8(vh, vl), vs)) == 0xff
 }
 
 pub fn parse_hex_body_neon(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Option<((usize, usize), usize)> {
@@ -184,6 +167,11 @@ pub fn parse_hex_body_neon(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Opti
     let mut scanned = 0;
     let mut parsed = 0;
     let mut n_elems = 0;
+
+    // the fast path covers only chunks of 16 complete columns before any delimiter. the rest of the
+    // array (a partial chunk, a null column, or an invalid char) is left to the naive parser below.
+    let mut is_fast = !is_in_tail;
+
     unsafe {
         for chunk in src[..4 * 48].chunks_exact(48) {
             let x = vld3q_u8(chunk);
@@ -202,12 +190,20 @@ pub fn parse_hex_body_neon(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Opti
 
             let parse_len = parse_len.min(scan_len);
             parsed += parse_len;
-            n_elems += parse_multi(x, (parse_len + 1) / 3, &mut dst[n_elems..])?;
+
+            is_fast = is_fast && parse_len == 48 && parse_16_columns(x, &mut dst[n_elems..]);
+            if is_fast {
+                n_elems += 16;
+            }
 
             if scan_len < 48 {
                 break;
             }
         }
+    }
+
+    if parsed > 3 * n_elems {
+        n_elems += parse_hex_columns_naive(&src[3 * n_elems..parsed], &mut dst[n_elems..])?;
     }
     Some(((scanned, parsed), n_elems))
 }

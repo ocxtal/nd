@@ -31,9 +31,9 @@ use std::ops::Range;
 use crate::params::MARGIN_SIZE;
 
 #[cfg(test)]
-use rand::Rng;
+use rand::RngExt;
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Segment {
     pub pos: usize,
     pub len: usize,
@@ -90,7 +90,7 @@ pub fn test_segment_random_len<F>(pattern: &[u8], slicer: &F, expected: &[Segmen
 where
     F: Fn(&[u8]) -> Box<dyn SegmentStream>,
 {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut src = slicer(pattern);
     let mut prev_is_eof = false;
     let mut prev_len = 0;
@@ -99,15 +99,14 @@ where
     let mut last_spos = -1;
     loop {
         let (is_eof, len, count, max_consume) = src.fill_segment_buf().unwrap();
+        if prev_is_eof {
+            assert!(is_eof);
+            assert_eq!(prev_len, len);
+        }
         if is_eof && len == 0 {
             assert_eq!(count, 0);
             assert_eq!(max_consume, 0);
             break;
-        }
-
-        if prev_is_eof {
-            assert!(is_eof);
-            assert_eq!(prev_len, len);
         }
 
         let (stream, segments) = src.as_slices();
@@ -115,7 +114,7 @@ where
         assert_eq!(&stream[..len], &pattern[len_acc..len_acc + len]);
 
         // pos must be strong-monotonic increasing between different fill_segment_buf units
-        if segments.len() > 0 {
+        if !segments.is_empty() {
             assert!(segments[0].pos as isize > last_spos);
         }
 
@@ -129,7 +128,7 @@ where
             spos.push(s.pos as isize);
         }
 
-        let bytes_to_consume = rng.gen_range(1..=std::cmp::max(1, max_consume));
+        let bytes_to_consume = rng.random_range(1..=std::cmp::max(1, max_consume));
         let (len_fwd, count_fwd) = src.consume(bytes_to_consume).unwrap();
 
         prev_is_eof = is_eof;
@@ -151,7 +150,7 @@ pub fn test_segment_occasional_consume<F>(pattern: &[u8], slicer: &F, expected: 
 where
     F: Fn(&[u8]) -> Box<dyn SegmentStream>,
 {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut src = slicer(pattern);
     let mut prev_is_eof = false;
     let mut prev_len = 0;
@@ -160,15 +159,14 @@ where
     let mut last_spos = -1;
     loop {
         let (is_eof, len, count, max_consume) = src.fill_segment_buf().unwrap();
+        if prev_is_eof {
+            assert!(is_eof);
+            assert_eq!(prev_len, len);
+        }
         if is_eof && len == 0 {
             assert_eq!(count, 0);
             assert_eq!(max_consume, 0);
             break;
-        }
-
-        if prev_is_eof {
-            assert!(is_eof);
-            assert_eq!(prev_len, len);
         }
 
         let (stream, segments) = src.as_slices();
@@ -176,14 +174,14 @@ where
         assert_eq!(&stream[..len], &pattern[len_acc..len_acc + len]);
 
         // pos must be strong-monotonic increasing between different fill_segment_buf units
-        if segments.len() > 0 {
+        if !segments.is_empty() {
             assert!(segments[0].pos as isize > last_spos);
         }
 
         // pos must be weak-monotonic increasing in one fill_segment_buf unit
         assert!(segments.windows(2).all(|x| x[0].pos <= x[1].pos));
 
-        if rng.gen::<bool>() {
+        if rng.random::<bool>() {
             continue;
         }
 

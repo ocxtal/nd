@@ -1,6 +1,7 @@
 // @file bridge.rs
 // @author Hajime Suzuki
 
+use super::extend::SegmentSorter;
 use super::{Segment, SegmentStream};
 use crate::mapper::SegmentMapper;
 use anyhow::{anyhow, Result};
@@ -8,6 +9,9 @@ use anyhow::{anyhow, Result};
 pub struct BridgeStream {
     src: Box<dyn SegmentStream>,
     segments: Vec<Segment>,
+
+    // needed to reorder the segments mapped by multiple mappers
+    sorter: SegmentSorter,
 
     // #segments that are not consumed in the source but already accumulated to `acc`
     // note: not the count from the beginning of the source stream
@@ -37,6 +41,7 @@ impl BridgeStream {
         Ok(BridgeStream {
             src,
             segments: Vec::new(),
+            sorter: SegmentSorter::new(),
             src_scanned: 0,
             last_end: 0,
             max_consume: 0,
@@ -63,13 +68,11 @@ impl BridgeStream {
     }
 
     fn extend_segment_buf(&mut self, is_eof: bool, count: usize, bytes: usize) {
-        let tail = if is_eof { bytes } else { usize::MAX };
-
         let map_segment = |m: &SegmentMapper, gap: &[isize; 2]| -> Option<Segment> {
             let (start, end) = m.evaluate(gap, gap);
 
-            let start = (start.max(0) as usize).min(tail);
-            let end = (end.max(0) as usize).min(tail);
+            let start = start.max(0) as usize;
+            let end = end.max(0) as usize;
 
             // record the segment
             if start < end {
@@ -99,7 +102,7 @@ impl BridgeStream {
                 // map the gap then clip
                 for mapper in &self.mappers {
                     if let Some(s) = map_segment(mapper, &[prev_end, curr_start]) {
-                        self.segments.push(s);
+                        self.sorter.push(s);
                     }
                 }
                 prev_end = std::cmp::max(prev_end, curr_end);
@@ -112,7 +115,7 @@ impl BridgeStream {
 
             for mapper in &self.mappers {
                 if let Some(s) = map_segment(mapper, &[prev_end, bytes]) {
-                    self.segments.push(s);
+                    self.sorter.push(s);
                 }
             }
             prev_end = bytes;
@@ -129,8 +132,8 @@ impl SegmentStream for BridgeStream {
         let (is_eof, bytes, count, max_consume) = self.src.fill_segment_buf()?;
         self.extend_segment_buf(is_eof, count, bytes);
 
-        // update max_consume
         self.update_max_consume(is_eof, bytes);
+        self.max_consume = self.sorter.drain(is_eof, bytes, self.max_consume, &mut self.segments);
         let max_consume = std::cmp::min(max_consume, self.max_consume);
 
         Ok((is_eof, bytes, self.segments.len(), max_consume))
@@ -155,6 +158,7 @@ impl SegmentStream for BridgeStream {
         for s in &mut self.segments {
             s.pos -= bytes;
         }
+        self.sorter.consume(bytes);
         self.last_end -= bytes as isize;
         self.max_consume -= bytes;
 
@@ -417,8 +421,8 @@ mod tests {
             let pitch = 1000;
             let repeat = 10;
 
-            let mut rng = rand::thread_rng();
-            let v = (0..pitch * repeat).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+            let mut rng = rand::rng();
+            let v = (0..pitch * repeat).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
             let guide = gen_guide($pattern, pitch, repeat);
             let expected = repeat_pattern($merged, pitch, repeat);
@@ -461,6 +465,21 @@ mod tests {
                     &pattern,
                     &[(0..110).into(), (440..510).into(), (590..710).into(), (890..1000).into(),],
                     "s - 10..e + 10"
+                );
+
+                // multiple mappers
+                test_long_impl!(
+                    $inner,
+                    &pattern,
+                    &[
+                        (200..220).into(),
+                        (350..360).into(),
+                        (500..510).into(),
+                        (600..620).into(),
+                        (800..810).into(),
+                        (800..820).into(),
+                    ],
+                    "s - 100..s - 90, e + 100..e + 120"
                 );
 
                 // segment-inclusive

@@ -17,7 +17,7 @@ use x86_64::*;
 mod naive;
 use naive::*;
 
-use super::InoutFormat;
+use super::{ColumnFormat, InoutFormat};
 use crate::byte::ByteStream;
 use crate::filluninit::FillUninit;
 use crate::params::{BLOCK_SIZE, MARGIN_SIZE};
@@ -71,11 +71,27 @@ fn test_parse_hex_single_impl(f: &dyn Fn(&[u8]) -> Option<(u64, usize)>) {
     test!("abcdef01\n                       ", Some((0xabcdef01, 8)));
     test!("abcdef01 \n                      ", Some((0xabcdef01, 8)));
 
+    test!(":                               ", Some((0, 0)));
+    test!("4:                              ", Some((4, 1)));
+    test!("4:|                             ", Some((4, 1)));
+    test!("4: |                            ", Some((4, 1)));
+    test!("4:  |                           ", Some((4, 1)));
+    test!("abcdef01:                       ", Some((0xabcdef01, 8)));
+    test!("abcdef01 :                      ", Some((0xabcdef01, 8)));
+
     test!("/bcdef01                        ", None);
-    test!("abcde:01                        ", None);
+    test!("abcde;01                        ", None);
     test!("abcde@01                        ", None);
     test!("abcGef01                        ", None);
     test!("abcde@01                        ", None);
+    test!("abcgef01                        ", None);
+    test!("abcqef01                        ", None);
+
+    test!("`bcdef01                        ", None);
+    test!("abcde`01                        ", None);
+    test!("abcde`01                        ", None);
+    test!("abcGef01                        ", None);
+    test!("abcde`01                        ", None);
     test!("abcgef01                        ", None);
     test!("abcqef01                        ", None);
 
@@ -83,6 +99,9 @@ fn test_parse_hex_single_impl(f: &dyn Fn(&[u8]) -> Option<(u64, usize)>) {
     test!("a-cdef01                        ", None);
     test!("abc|ef01                        ", None);
     test!("abcdef01|                       ", None);
+
+    test!("abcdef01abcdef01abcdef01abcdef01", None);
+    test!("abcdefxyabcdefxyabcdefxyabcdefxy", None);
 }
 
 #[test]
@@ -95,6 +114,30 @@ fn test_parse_hex_single() {
 
     test_parse_hex_single_impl(&parse_hex_single_naive);
     test_parse_hex_single_impl(&parse_hex_single);
+}
+
+#[test]
+fn test_text_parser_dec() {
+    macro_rules! test {
+        ( $input: expr, $expected_ret: expr, $expected_arr: expr ) => {{
+            let input = Box::new(MockSource::new($input));
+            let mut parser = TextParser::new(input, &InoutFormat::from_str("d").unwrap());
+            let mut buf = Vec::new();
+            let ret = parser.read_line(&mut buf).unwrap();
+            assert_eq!(ret, $expected_ret);
+            assert_eq!(&buf, $expected_arr);
+        }};
+    }
+
+    test!(b"0 3\n", Some((0, 3)), &[]);
+    test!(b"16 3\n", Some((16, 3)), &[]);
+    test!(b"16 3", Some((16, 3)), &[]);
+    test!(b"16 3 | 10 11 12\n", Some((16, 3)), &[0x10, 0x11, 0x12]);
+    test!(b"18446744073709551615 1 | 41\n", Some((usize::MAX, 1)), &[0x41]);
+
+    let input = Box::new(MockSource::new(b"18446744073709551616 1 | 41\n"));
+    let mut parser = TextParser::new(input, &InoutFormat::from_str("d").unwrap());
+    assert!(parser.read_line(&mut Vec::new()).is_err());
 }
 
 #[allow(unreachable_code)]
@@ -119,8 +162,8 @@ fn test_parse_hex_body_impl(f: &dyn Fn(bool, &[u8], &mut [u8]) -> Option<((usize
             let mut buf = [0; 256];
             let counts = f(false, &input, &mut buf);
             assert_eq!(counts, $expected_counts);
-            if counts.is_some() {
-                assert_eq!(&buf[..counts.unwrap().1], $expected_arr);
+            if let Some((_, n_elems)) = counts {
+                assert_eq!(&buf[..n_elems], $expected_arr);
             }
         }};
     }
@@ -186,6 +229,23 @@ fn test_parse_hex_body_impl(f: &dyn Fn(bool, &[u8], &mut [u8]) -> Option<((usize
     test!("48 b1 e3 9c    ac a3 27 c9 65 48 50 2b b7 bb 6b|H......'.eHP+..k\n", [0x48u8, 0xb1, 0xe3, 0x9c], Some(((64, 47), 4)));
     test!("            98                48 50 2b b7 bb 6b     |H......'.eHP+..k\n", [], Some(((69, 52), 0)));
 
+    // after a null column
+    test!("48    zz 11\n", [0x48u8], Some(((11, 11), 1)));
+    test!("48    zz 11 | H.\n", [0x48u8], Some(((16, 12), 1)));
+    test!("48 b1     e3 9c 98 ac a3 27 c9 65 48 50 2b b7 bb 6b 48 b1 e3\n", [0x48u8, 0xb1], Some(((60, 60), 2)));
+    test!("48 b1 e3 9c 98 ac a3 27 c9 65 48 50 2b b7 bb 6b    b1 e3 9c 98 ac a3 27 c9 65 48 50 2b b7 bb 6b 48 b1\n", &e[..16], Some(((101, 101), 16)));
+
+    // separators
+    test!("00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00Z11\n", [], None);
+    test!("00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00Z11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 11\n", [], None);
+    test!("00 11Z\n", [], None);
+    test!("00 11Z| H.\n", [], None);
+
+    // ':' and '\n'
+    test!("00 :: 11\n", [], None);
+    test!("00 : 11\n", [], None);
+    test!("00 11 ::\n", [], None);
+
     // already in the tail margin
     macro_rules! test {
         ( $input: expr, $expected_arr: expr, $expected_counts: expr ) => {{
@@ -194,8 +254,8 @@ fn test_parse_hex_body_impl(f: &dyn Fn(bool, &[u8], &mut [u8]) -> Option<((usize
             let mut buf = [0; 256];
             let counts = f(true, &input, &mut buf);
             assert_eq!(counts, $expected_counts);
-            if counts.is_some() {
-                assert_eq!(&buf[..counts.unwrap().1], $expected_arr);
+            if let Some((_, n_elems)) = counts {
+                assert_eq!(&buf[..n_elems], $expected_arr);
             }
         }};
     }
@@ -216,6 +276,47 @@ fn test_parse_hex_body() {
 
     test_parse_hex_body_impl(&parse_hex_body_naive);
     test_parse_hex_body_impl(&parse_hex_body);
+}
+
+#[test]
+fn test_parse_hex_body_consistency() {
+    use rand::RngExt;
+
+    let mut rng = rand::rng();
+    let columns: [&[u8]; 8] = [b"48 ", b"b1 ", b"   ", b"Ab ", b"  ", b"4", b"| ", b"\n"];
+    let chars = b"0aF g:|\nZ ";
+
+    for _ in 0..10000 {
+        let mut input = Vec::new();
+        while input.len() < 4 * 48 + 16 {
+            if rng.random_range(0..8) == 0 {
+                input.push(chars[rng.random_range(0..chars.len())]);
+            } else {
+                input.extend_from_slice(columns[rng.random_range(0..columns.len() - 3)]);
+            }
+            if rng.random_range(0..64) == 0 {
+                input.extend_from_slice(columns[rng.random_range(0..columns.len())]);
+            }
+        }
+        input.resize(input.len() + 256, b'\n');
+
+        macro_rules! test {
+            ( $is_in_tail: expr ) => {{
+                let mut expected = [0; 256];
+                let mut actual = [0; 256];
+                let e = parse_hex_body_naive($is_in_tail, &input, &mut expected);
+                let a = parse_hex_body($is_in_tail, &input, &mut actual);
+
+                assert_eq!(a, e, "{:?}", std::str::from_utf8(&input[..4 * 48]).unwrap());
+                if let Some((_, n_elems)) = e {
+                    assert_eq!(&actual[..n_elems], &expected[..n_elems]);
+                }
+            }};
+        }
+
+        test!(false);
+        test!(true);
+    }
 }
 
 type ParseSingle = fn(&[u8]) -> Option<(u64, usize)>;
@@ -259,10 +360,13 @@ impl LineCache {
                 return;
             }
 
+            let is_truncated = len == 32;
+            let len = if is_truncated { len - 1 } else { len };
+
             v.push('"');
-            v.push_str(unsafe { std::str::from_utf8_unchecked(&input[..len]) });
-            if len == 32 {
-                v.pop();
+            // the input may contain arbitrary bytes
+            v.push_str(&String::from_utf8_lossy(&input[..len]));
+            if is_truncated {
                 v.push_str("...");
             }
             v.push('"');
@@ -315,6 +419,18 @@ fn test_line_cache() {
     );
 }
 
+#[test]
+fn test_text_parser_non_utf8_err() {
+    let input = Box::new(MockSource::new(b"\xff\xfe\xc3 0000 01\n"));
+    let mut parser = TextParser::new(input, &InoutFormat::from_str("xxx").unwrap());
+    let mut buf = Vec::new();
+    let err = parser.read_line(&mut buf).unwrap_err();
+    assert_eq!(
+        format!("{err}"),
+        "failed to parse the header at record \"\u{fffd}\u{fffd}\u{fffd} 0000 01\""
+    );
+}
+
 pub struct TextParser {
     src: Box<dyn ByteStream>,
 
@@ -329,32 +445,29 @@ pub struct TextParser {
 impl TextParser {
     pub fn new(src: Box<dyn ByteStream>, format: &InoutFormat) -> Self {
         assert!(!format.is_binary());
-        let offset = format.offset as usize;
-        let span = format.span as usize;
-        let body = format.body as usize;
-
-        let header_parsers = {
-            let mut t: [Option<ParseSingle>; 256] = [None; 256];
-            t[b'd' as usize] = Some(parse_dec_single); // parse_dec_single
-            t[b'x' as usize] = Some(parse_hex_single);
-            t[b'n' as usize] = Some(parse_hex_single); // parse_none_single
-            t
+        let parse_offset = match &format.offset {
+            ColumnFormat::None => parse_hex_single, // TODO: parse_none_single
+            ColumnFormat::Decimal => parse_dec_single,
+            ColumnFormat::Hexadecimal => parse_hex_single,
+            _ => panic!("unsupported parser for header.offset: {:?}", format.offset),
         };
-
-        let body_parsers = {
-            let mut t: [Option<ParseBody>; 256] = [None; 256];
-            t[b'a' as usize] = Some(parse_hex_body); // parse_contigous_hex_body
-            t[b'd' as usize] = Some(parse_hex_body); // parse_dec_body
-            t[b'x' as usize] = Some(parse_hex_body);
-            t[b'n' as usize] = Some(parse_hex_body); // parse_none_body
-            t
+        let parse_span = match &format.span {
+            ColumnFormat::None => parse_hex_single, // TODO: parse_none_single
+            ColumnFormat::Decimal => parse_dec_single,
+            ColumnFormat::Hexadecimal => parse_hex_single,
+            _ => panic!("unsupported parser for header.span: {:?}", format.span),
+        };
+        let parse_body = match &format.body {
+            ColumnFormat::None => parse_hex_body, // TODO: parse_none_body
+            ColumnFormat::Hexadecimal => parse_hex_body,
+            _ => panic!("unsupported parser for header.body: {:?}", format.body),
         };
 
         TextParser {
             src,
-            parse_offset: header_parsers[offset].expect("unrecognized parser key for header.offset"),
-            parse_span: header_parsers[span].expect("unrecognized parser key for header.span"),
-            parse_body: body_parsers[body].expect("unrecognized parser key for body"),
+            parse_offset,
+            parse_span,
+            parse_body,
             cache: LineCache::new(),
         }
     }
@@ -374,7 +487,7 @@ impl TextParser {
         Some((fwd1 + fwd2 + 1, offset as usize, span as usize))
     }
 
-    fn read_body(&self, stream: &[u8], len: usize, is_in_tail: bool, buf: &mut Vec<u8>) -> Option<(usize, bool, bool, bool)> {
+    fn read_body(&self, stream: &[u8], len: usize, is_eof: bool, is_in_tail: bool, buf: &mut Vec<u8>) -> Option<(usize, bool, bool)> {
         debug_assert!(stream.len() >= len + MARGIN_SIZE);
 
         let mut stream = stream;
@@ -389,7 +502,7 @@ impl TextParser {
             rem_len -= scanned;
 
             if scanned < 4 * 48 {
-                return Some((len - rem_len, is_in_tail, true, false));
+                return Some((len - rem_len, is_in_tail, true));
             }
 
             debug_assert!(!is_in_tail || parsed == 0);
@@ -398,63 +511,74 @@ impl TextParser {
             stream = rem_stream;
         }
 
-        if rem_len > 0 {
-            // tail
-            debug_assert!(rem_len < 4 * 48);
-            let ret = buf.fill_uninit_on_option_with_ret(4 * 16, |arr| (self.parse_body)(is_in_tail, stream, arr))?;
-            let (scanned, parsed) = ret.0;
-
-            if parsed > rem_len {
-                debug_assert!(!is_in_tail);
-                let total = (len + parsed - rem_len) / 3;
-                let keep = len / 3;
-                buf.truncate(buf.len() + keep - total);
-                return Some((keep * 3, false, false, true));
-            }
-
-            debug_assert!(!is_in_tail || parsed == 0);
-            is_in_tail = parsed < rem_len;
-
-            rem_len = rem_len.saturating_sub(scanned);
+        if rem_len == 0 {
+            return Some((len, is_in_tail, false));
         }
-        Some((len - rem_len, is_in_tail, rem_len > 0, false))
+
+        // tail; the parser may scan beyond `rem_len`, into the margin. the bytes in the margin are
+        // not part of the record (they are typically filled with '\n'), so the results that depend
+        // on them must be discarded.
+        debug_assert!(rem_len < 4 * 48);
+        let base_len = buf.len();
+        let ret = buf.fill_uninit_on_option_with_ret(4 * 16, |arr| (self.parse_body)(is_in_tail, stream, arr))?;
+        let ((scanned, parsed), n_elems) = ret;
+
+        debug_assert!(!is_in_tail || parsed == 0);
+        if scanned < rem_len {
+            // '\n' found in the valid range
+            return Some((len - rem_len + scanned, is_in_tail || parsed < scanned, true));
+        }
+
+        if is_eof {
+            // the record ends at the end of the stream (without a trailing '\n')
+            return Some((len, is_in_tail || parsed < rem_len, false));
+        }
+
+        if is_in_tail || parsed < rem_len {
+            // '|' found in the valid range; the elements before the '|' are complete
+            return Some((len, true, false));
+        }
+
+        // the last column might be incomplete; we keep the complete columns and feed the rest again
+        let keep = rem_len / 3;
+        buf.truncate(base_len + std::cmp::min(n_elems, keep));
+        Some((len - rem_len + keep * 3, false, false))
     }
 
-    fn read_line_continued(&mut self, offset: usize, span: usize, is_in_tail: bool, buf: &mut Vec<u8>) -> Result<Option<(usize, usize)>> {
-        let (is_eof, len) = self.src.fill_buf(BLOCK_SIZE)?;
-        if is_eof && len == 0 {
-            return Ok(Some((offset, span)));
-        }
-
-        let mut stream = self.src.as_slice();
-        let mut rem_len = len;
-        let mut is_in_tail = is_in_tail;
-        while rem_len > 0 {
-            let (fwd, delim_found, eol_found, refeed) = self
-                .read_body(stream, rem_len, is_in_tail, buf)
-                .with_context(|| format!("failed to parse array at {}", &self.cache.format(false)))?;
-            rem_len -= fwd;
-            is_in_tail = delim_found;
-
-            if refeed {
-                break;
+    fn read_body_to_eol(&mut self, buf: &mut Vec<u8>) -> Result<()> {
+        let mut is_in_tail = false;
+        loop {
+            let (is_eof, len) = self.src.fill_buf(BLOCK_SIZE)?;
+            if is_eof && len == 0 {
+                return Ok(());
             }
+
+            let (fwd, next_is_in_tail, eol_found) = self
+                .read_body(self.src.as_slice(), len, is_eof, is_in_tail, buf)
+                .with_context(|| format!("failed to parse array at {}", self.cache.format(false)))?;
+            is_in_tail = next_is_in_tail;
+
             if eol_found {
-                rem_len = rem_len.saturating_sub(1);
-                self.src.consume(len - rem_len);
-                return Ok(Some((offset, span)));
+                self.src.consume(std::cmp::min(fwd + 1, len));
+                return Ok(());
             }
-
-            let (_, rem_stream) = stream.split_at(fwd);
-            stream = rem_stream;
+            self.src.consume(fwd);
         }
-
-        self.src.consume(len - rem_len);
-        self.read_line_continued(offset, span, is_in_tail, buf)
     }
 
     pub fn read_line(&mut self, buf: &mut Vec<u8>) -> Result<Option<(usize, usize)>> {
-        let (is_eof, len) = self.src.fill_buf(BLOCK_SIZE)?;
+        // "<offset (up to 16 digits)> <span (up to 16 digits)> | " fits in this length
+        const MAX_HEADER_LEN: usize = 64;
+
+        // the header (and the delimiter after it) must be in the valid range; otherwise the parser
+        // reads the margin ('\n') and takes a header split in the middle as a complete record
+        let (is_eof, len) = loop {
+            let (is_eof, len) = self.src.fill_buf(BLOCK_SIZE)?;
+            if is_eof || len >= MAX_HEADER_LEN || self.src.as_slice()[..len].contains(&b'\n') {
+                break (is_eof, len);
+            }
+            self.src.consume(0);
+        };
         if is_eof && len == 0 {
             return Ok(None);
         }
@@ -467,7 +591,7 @@ impl TextParser {
 
         let (fwd, offset, span) = self
             .read_head(stream)
-            .with_context(|| format!("failed to parse the header at record {}", &self.cache.format(false)))?;
+            .with_context(|| format!("failed to parse the header at record {}", self.cache.format(false)))?;
 
         // match the delimiters after the second field of the head
         let mut delims = [0u8; 4];
@@ -483,37 +607,40 @@ impl TextParser {
         if (delims & 0xffffff) != 0x00207c20 {
             return Err(anyhow!(
                 "invalid delimiter found after the header at record {}",
-                &self.cache.format(false)
+                self.cache.format(false)
             ));
         }
 
-        let mut stream = stream.split_at(fwd + 3).1;
-        let mut rem_len = len - fwd - 3;
-        let mut is_in_tail = false;
-        while rem_len > 0 {
-            let (fwd, delim_found, eol_found, refeed) = self
-                .read_body(stream, rem_len, is_in_tail, buf)
-                .with_context(|| format!("failed to parse array at {}", &self.cache.format(false)))?;
-
-            rem_len -= fwd;
-            is_in_tail = delim_found;
-
-            if refeed {
-                break;
-            }
-            if eol_found {
-                rem_len = rem_len.saturating_sub(1);
-                self.src.consume(len - rem_len);
-                return Ok(Some((offset, span)));
-            }
-
-            let (_, rem_stream) = stream.split_at(fwd);
-            stream = rem_stream;
-        }
-
-        self.src.consume(len - rem_len);
-        self.read_line_continued(offset, span, is_in_tail, buf)
+        self.src.consume(fwd + 3);
+        self.read_body_to_eol(buf)?;
+        Ok(Some((offset, span)))
     }
+}
+
+#[test]
+fn test_text_parser_hex_err() {
+    macro_rules! test {
+        ( $input: expr ) => {{
+            let input = Box::new(MockSource::new($input));
+            let mut parser = TextParser::new(input, &InoutFormat::from_str("xxx").unwrap());
+            let mut buf = Vec::new();
+            assert!(parser.read_line(&mut buf).is_err());
+        }};
+    }
+
+    // test!(b"0001 02\n"); // not an error; treated as an empty array
+    test!(b"0001 02 \n");
+    test!(b"0001 02|\n");
+    test!(b"0001 02  |\n");
+    test!(b"0001 02| \n");
+    test!(b"0001 02  | \n");
+
+    test!(b"0001 02; 10 11 12\n");
+    test!(b"0001 02; 10 11 12 |\n");
+    test!(b"0001 02; 10 11 12 | \n");
+    test!(b"0001 02 ; 10 11 12\n");
+    test!(b"0001 02 ; 10 11 12 |\n");
+    test!(b"0001 02 ; 10 11 12 | \n");
 }
 
 #[test]
@@ -767,6 +894,73 @@ fn test_text_parser_hex_multiline() {
         &[(0x01, 0x02), (0x12, 0x03), (0x23, 0x04), (0x34, 0x05), (0x45, 0x06), (0x56, 0x07)],
         &[0x01u8, 0x02, 0x03, 0x11, 0x12, 0x13, 0x21, 0x22, 0x23]
     );
+}
+
+#[test]
+fn test_text_parser_multiline() {
+    macro_rules! test {
+        ( $input: expr, $ex_offset_and_spans: expr, $ex_arr: expr ) => {{
+            let input = Box::new(MockSource::new($input));
+            let mut parser = TextParser::new(input, &InoutFormat::from_str("xxx").unwrap());
+
+            let mut offset_and_spans = Vec::new();
+            let mut buf = Vec::new();
+            while let Some((offset, span)) = parser.read_line(&mut buf).unwrap() {
+                offset_and_spans.push((offset, span));
+            }
+            assert_eq!(&offset_and_spans, $ex_offset_and_spans);
+            assert_eq!(&buf, $ex_arr);
+        }};
+    }
+
+    test!(
+        b"0001 02 | 01 02 03\n\
+          0012 003\n\
+          0023 00004 | \n\
+          0034 5 | 11 12 13 |\n\
+          0045 000006 | 21 22 23    |\n\
+          0056 07",
+        &[(0x01, 0x02), (0x12, 0x03), (0x23, 0x04), (0x34, 0x05), (0x45, 0x06), (0x56, 0x07)],
+        &[0x01u8, 0x02, 0x03, 0x11, 0x12, 0x13, 0x21, 0x22, 0x23]
+    );
+}
+
+#[test]
+fn test_text_parser_hex_long_line() {
+    // a long record split at arbitrary positions by RawStream, whose margin is filled with '\n'
+    use crate::byte::RawStream;
+
+    let elems: Vec<u8> = (0..1000).map(|i| (i * 7 + 3) as u8).collect();
+
+    macro_rules! test {
+        ( $tail: expr ) => {{
+            let mut input = format!("0001 {:x} | ", elems.len());
+            let body: Vec<String> = elems.iter().map(|x| format!("{:02x}", x)).collect();
+            input.push_str(&body.join(" "));
+            input.push_str($tail);
+            input.push_str("0100 02 | 01 02\n");
+
+            for _ in 0..100 {
+                let src = Box::new(MockSource::new(input.as_bytes()));
+                let src = Box::new(RawStream::new(src, 1, 0));
+                let mut parser = TextParser::new(src, &InoutFormat::from_str("xxx").unwrap());
+
+                let mut buf = Vec::new();
+                assert_eq!(parser.read_line(&mut buf).unwrap(), Some((1, elems.len())));
+                assert_eq!(&buf, &elems);
+
+                buf.clear();
+                assert_eq!(parser.read_line(&mut buf).unwrap(), Some((0x100, 2)));
+                assert_eq!(&buf, &[1u8, 2]);
+                assert_eq!(parser.read_line(&mut buf).unwrap(), None);
+            }
+        }};
+    }
+
+    test!("\n");
+    test!(" \n");
+    test!(" | abcdefghijklmnopqrstuvwxyz\n");
+    test!("    | abcdefghijklmnopqrstuvwxyz\n");
 }
 
 // end of parser.rs

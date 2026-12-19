@@ -95,6 +95,21 @@ pub struct PipelineArgs {
     patch_back: Option<String>,
 }
 
+impl PipelineArgs {
+    pub fn count_stdin(&self) -> usize {
+        let is_stdin = |x: &str| -> bool { x == "-" || x == "/dev/stdin" };
+
+        let mut count = 0;
+        if let Some(patch) = &self.patch {
+            count += is_stdin(patch) as usize;
+        }
+        if let Some(patch) = &self.guide {
+            count += is_stdin(patch) as usize;
+        }
+        count
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
     // input placeholders: Read -> ByteStream
@@ -111,7 +126,7 @@ pub enum Node {
     Find(String),
     Slice(String),
     Guide(String),
-    Walk(Vec<String>),
+    Walk(String),
     // SegmentFilters: SegmentStream -> SegmentStream
     Regex(String),
     Bridge(String),
@@ -220,7 +235,7 @@ impl Pipeline {
         let (cols, node) = match (m.width, &m.find, &m.walk, &m.slice, &m.guide) {
             (Some(width), None, None, None, None) => (width.columns(), Width(width)),
             (None, Some(pattern), None, None, None) => (0, Find(pattern.to_string())),
-            (None, None, Some(exprs), None, None) => (0, Walk(exprs.split(',').map(|x| x.to_string()).collect::<Vec<_>>())),
+            (None, None, Some(exprs), None, None) => (0, Walk(exprs.to_string())),
             (None, None, None, Some(exprs), None) => (0, Slice(exprs.to_string())),
             (None, None, None, None, Some(file)) => (0, Guide(file.to_string())),
             (None, None, None, None, None) => (16, Width(ConstSlicerParams::from_raw(16, None)?)),
@@ -253,17 +268,38 @@ impl Pipeline {
         };
         nodes.push(node);
 
+        if m.inplace && !written_back && m.patch_back.is_none() {
+            return Err(anyhow!("--inplace can't be used with --output to a file."));
+        }
+
         // special handling for input / output formats
         let default_in_signature = "b";
         let default_out_signature = if m.inplace && written_back { "b" } else { "xxx" };
 
         let in_format = m
             .in_format
+            .clone()
             .unwrap_or_else(|| InoutFormat::from_str_with_columns(default_in_signature, cols).unwrap());
         let out_format = m
             .out_format
+            .clone()
             .unwrap_or_else(|| InoutFormat::from_str_with_columns(default_out_signature, cols).unwrap());
         let patch_format = InoutFormat::from_str_with_columns("xxx", cols).unwrap();
+
+        let unsupported = |kind: &str, x: &InoutFormat| {
+            anyhow!(
+                "unsupported {kind} format (offset: {:?}, span: {:?}, body: {:?})",
+                x.offset,
+                x.span,
+                x.body
+            )
+        };
+        if !in_format.is_parsable() {
+            return Err(unsupported("input", &in_format));
+        }
+        if !out_format.is_formattable() {
+            return Err(unsupported("output", &out_format));
+        }
 
         // background byte
         let filler = match m.filler {
@@ -304,8 +340,12 @@ impl Pipeline {
     }
 
     fn open_file(&self, file: &str) -> Result<Box<dyn ByteStream>> {
-        let file = std::fs::File::open(file)?;
-        Ok(Box::new(RawStream::new(Box::new(file), 1, self.filler)))
+        let file: Box<dyn Read + Send> = if file == "-" {
+            Box::new(std::io::stdin())
+        } else {
+            Box::new(std::fs::File::open(file)?)
+        };
+        Ok(Box::new(RawStream::new(file, 1, self.filler)))
     }
 
     fn build_parser(&self, source: Box<dyn Read + Send>) -> Box<dyn ByteStream> {
@@ -346,7 +386,7 @@ impl Pipeline {
                     (cache, NodeInstance::Byte(next))
                 }
                 (Patch(file), NodeInstance::Byte(prev)) => {
-                    let next = Box::new(PatchStream::new(prev, self.open_file(file)?, &self.patch_format));
+                    let next = Box::new(PatchStream::new(prev, self.open_file(file)?, &self.patch_format)?);
                     (cache, NodeInstance::Byte(next))
                 }
                 (Tee, NodeInstance::Byte(prev)) => {
@@ -363,7 +403,9 @@ impl Pipeline {
                     (cache, NodeInstance::Segment(next))
                 }
                 (Slice(exprs), NodeInstance::Byte(prev)) => {
-                    let next = Box::new(RangeSlicer::new(prev, exprs)?);
+                    // --invert, --extend, and --patch-back need the stream up to the actual end
+                    let stop_early = !self.nodes.iter().any(|x| matches!(x, Bridge(_) | Extend(_) | PatchBack(_)));
+                    let next = Box::new(RangeSlicer::new(prev, exprs, stop_early)?);
                     (cache, NodeInstance::Segment(next))
                 }
                 (Guide(file), NodeInstance::Byte(prev)) => {
@@ -371,11 +413,11 @@ impl Pipeline {
                     (cache, NodeInstance::Segment(next))
                 }
                 (Walk(exprs), NodeInstance::Byte(prev)) => {
-                    let next = Box::new(WalkSlicer::new(prev, exprs));
+                    let next = Box::new(WalkSlicer::new(prev, exprs)?);
                     (cache, NodeInstance::Segment(next))
                 }
                 (Regex(pattern), NodeInstance::Segment(prev)) => {
-                    let next = Box::new(RegexSlicer::new(prev, pattern));
+                    let next = Box::new(RegexSlicer::new(prev, pattern)?);
                     (cache, NodeInstance::Segment(next))
                 }
                 (Bridge(invert), NodeInstance::Segment(prev)) => {
@@ -399,7 +441,13 @@ impl Pipeline {
                     (cache, NodeInstance::Byte(next))
                 }
                 (PatchBack(command), NodeInstance::Segment(prev)) => {
-                    let next = Box::new(PatchDrain::new(prev, cache.unwrap(), command, &self.patch_format));
+                    let next = Box::new(PatchDrain::new(
+                        prev,
+                        cache.unwrap(),
+                        command,
+                        &self.out_format,
+                        &self.patch_format,
+                    )?);
                     (None, NodeInstance::Byte(next))
                 }
                 (next, _) => return Err(anyhow!("unallowed node {:?} found after (internal error)", next)),
@@ -503,6 +551,38 @@ mod tests {
             [b"0004 0004 | 31 32 33 34\n000a 0000 | 61 62 63".as_slice()],
             b"\n\n\n\n1234\n\nabc"
         );
+
+        test!("nd --out-format=b --slice=2..4", [b"0123456789".as_slice()], b"23");
+        test!(
+            "nd --out-format=b --slice=2..4 --invert=s..e",
+            [b"0123456789".as_slice()],
+            b"01456789"
+        );
+        test!(
+            "nd --out-format=b --slice=2..4 --extend=s..e+3",
+            [b"0123456789".as_slice()],
+            b"23456"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_unsupported_format() {
+        macro_rules! test {
+            ( $args: expr ) => {
+                let args = PipelineArgs::try_parse_from($args.split_whitespace());
+                assert!(args.is_err() || Pipeline::from_args(&args.unwrap()).is_err(), "{:?}", $args);
+            };
+        }
+
+        test!("nd --in-format=,");
+        test!("nd --in-format=x,");
+        test!("nd --out-format=,");
+        test!("nd --in-format=x,x,d");
+        test!("nd --in-format=b,b,b");
+        test!("nd --in-format=@x");
+        test!("nd --out-format=x,x,b");
+        test!("nd --out-format=n,x,x");
+        test!("nd --out-format=@x");
     }
 }
 

@@ -77,7 +77,7 @@ I'll compare several aspects of nd with existing tools, such as hex dumps, hex e
 * nd does not provide interactive editing functionality, unlike traditional CUI/GUI hex editors like [bvi](https://bvi.sourceforge.net/), [hexedit](https://github.com/pixel/hexedit), etc.
 * nd processes the target in a streaming manner. It's different from most hex editors but similar to [D3hex](https://d3nexus.de/en/projects/d3hex), [fq](https://github.com/wader/fq), and command-line hexdump utilities.
 * nd doesn't recognize any file format or parse binary structs with a dynamic struct definition, unlike [Binspector](http://binspector.github.io), [FlexT](http://hmelnov.icc.ru/FlexT/FLEXT_CSCC99.htm), [fq](https://github.com/wader/fq), [Hachoir](https://hachoir.readthedocs.io/en/latest), [Hobbits](https://mahlet-inc.github.io), [Kaitai Struct](https://kaitai.io), [poke](http://www.jemarch.net/poke), [PREF](https://pref.github.io/), [pytai](https://github.com/Dvd848/pytai), [struct (python)](https://docs.python.org/3/library/struct.html), [Synalyze It](https://www.synalysis.net), and [Veles](https://codisec.com/veles/).
-* nd doesn't parse executables or disassemble instructions, unlike [Binary Ninja](https://binary.ninja/), [Hextor](https://github.com/digitalw0lf/hextor), [Hiew](https://www.hiew.ru/), [ImHex](https://github.com/WerWolv/ImHex), [JDisassembly](https://github.com/Recoskie/JDisassembly), [PE Tools](https://github.com/petoolse/petools), [Radare2](https://github.com/radareorg/radare2), and [Rizin](https://rizin.re/).
+* nd doesn't parse executables or disassemble instructions, unlike [Binary Ninja](https://binary.ninja/), [Hextor](https://github.com/digitalw0lf/hextor), [Hiew](https://www.hiew.ru/), [ImHex](https://github.com/WerWolv/ImHex), [JDasm](https://github.com/Recoskie/JDasm), [PE Tools](https://github.com/petoolse/petools), [Radare2](https://github.com/radareorg/radare2), and [Rizin](https://rizin.re/).
 * nd is equivalent to [VCDIFF](https://datatracker.ietf.org/doc/html/rfc3284) processors like [xdelta](https://github.com/jmacd/xdelta) and other diff-and-patch tools like [bspatch](http://www.daemonology.net/bsdiff/), [rdiff](https://github.com/librsync/librsync), and [UNIX cmp](https://en.wikipedia.org/wiki/Cmp_(Unix)) in that it patches binary files. nd processes a human-readable patch format, while these tools handle diffs and patches only in binary forms.
 
 ## Installation
@@ -94,7 +94,7 @@ It's tested with the latest Ubuntu Linux for {x86\_64, aarch64} x {stable, night
 
 ```console
 $ cargo msrv --output-format=minimal
-1.60.0
+1.85.0
 ```
 
 ## Options and pipeline structure
@@ -526,7 +526,7 @@ $ nd --width 8,s+2..e-2 quick.txt | nd --filler 0xff --in-format x
 
 It feeds the stdout of nd to `CMD`.
 
-* The default value is `less -F -S` if the output is a terminal. No pager is used by default if the output is piped to another command.
+* The default value is `less -F -S -X` if the output is a terminal. No pager is used by default if the output is piped to another command.
 * If the user specifies the `--pager` option or sets the `PAGER` environment variable, it feeds the stdout to a pager. The `--pager` option precedes the `PAGER` environment variable.
 
 ## Expression evaluation engine

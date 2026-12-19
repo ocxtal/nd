@@ -2,6 +2,7 @@
 // @author Hajime Suzuki
 // @brief hex -> binary parser
 
+use super::naive::parse_hex_columns_naive;
 use core::arch::x86_64::*;
 
 unsafe fn to_hex(x: __m128i) -> (__m128i, u64, u64) {
@@ -11,11 +12,14 @@ unsafe fn to_hex(x: __m128i) -> (__m128i, u64, u64) {
     //
     // note: this implementation recognizes '\n' (0x0a) and ' ' (0x20) as spaces
     //
-    let lb = [0x0bu8, 0, 0x21, 0x30, 0x41, 0, 0x61, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let lb = [0x0au8, 0, 0x20, 0x30, 0x41, 0, 0x61, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let lb = _mm_loadu_si128(lb.as_ptr() as *const __m128i);
 
     let ub = [0x0au8, 0, 0x20, 0x3a, 0x47, 0, 0x67, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let ub = _mm_loadu_si128(ub.as_ptr() as *const __m128i);
+
+    let sp = [0x0bu8, 0, 0x21, 0x3b, 0x47, 0, 0x67, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let sp = _mm_loadu_si128(sp.as_ptr() as *const __m128i);
 
     let base = [
         0xffu8, 0xff, 0xff, 0x30, 0x37, 0xff, 0x57, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -26,12 +30,14 @@ unsafe fn to_hex(x: __m128i) -> (__m128i, u64, u64) {
     let h = _mm_and_si128(_mm_srli_epi16(x, 4), mask);
     let lb = _mm_shuffle_epi8(lb, h);
     let ub = _mm_shuffle_epi8(ub, h);
+    let sp = _mm_shuffle_epi8(sp, h);
     let base = _mm_shuffle_epi8(base, h);
 
     let l = _mm_cmpgt_epi8(lb, x);
     let u = _mm_cmpgt_epi8(ub, x);
+    let s = _mm_cmpgt_epi8(sp, x);
     let is_valid = _mm_andnot_si128(l, u);
-    let is_space = _mm_andnot_si128(u, l);
+    let is_space = _mm_andnot_si128(u, s);
 
     let is_valid = _mm_movemask_epi8(is_valid) as u64;
     let is_space = _mm_movemask_epi8(is_space) as u64;
@@ -79,9 +85,9 @@ pub fn parse_hex_single_avx2(src: &[u8]) -> Option<(u64, usize)> {
     unsafe { parse_hex_single_impl(_mm_loadu_si128(src.as_ptr() as *const __m128i)) }
 }
 
-unsafe fn parse_multi(x0: __m128i, x1: __m128i, x2: __m128i, x3: __m128i, elems: usize, v: &mut [u8]) -> Option<usize> {
-    debug_assert!(elems <= 16);
-
+unsafe fn parse_16_columns(x0: __m128i, x1: __m128i, x2: __m128i, x3: __m128i, v: &mut [u8]) -> bool {
+    // parses 16 columns at once; returns false unless all of them are two hex digits followed by ' '
+    //
     // gather every three elements
     let index_0 = [0u8, 3, 6, 9, 1, 4, 7, 10, 2, 5, 8, 11, 0x80, 0x80, 0x80, 0x80];
     let index_0 = _mm_loadu_si128(index_0.as_ptr() as *const __m128i);
@@ -100,29 +106,13 @@ unsafe fn parse_multi(x0: __m128i, x1: __m128i, x2: __m128i, x3: __m128i, elems:
     let x23h = _mm_unpackhi_epi32(x2, x3);
     let s = _mm_unpacklo_epi64(x01h, x23h);
 
-    let (xh, vh, sh) = to_hex(l);
-    let (xl, vl, sl) = to_hex(h);
-
-    // validation; we allow double-space columns (null)
-    // "   " ok
-    // "0  " ng
-    // " 0 " ng
-    // "00 " ok
-    let is_space = _mm_cmpeq_epi8(s, _mm_set1_epi8(b' ' as i8));
-    let is_space = _mm_movemask_epi8(is_space) as u64;
-    let is_space = (is_space << 1) | 1;
-
-    let is_null = sh & sl;
-    let is_valid = vh & vl;
-
-    let mask = 0u64.wrapping_sub(1 << elems);
-    if (((is_valid | is_null) & is_space) | mask) != 0xffffffffffffffff {
-        return None;
-    }
+    let (xh, vh, _) = to_hex(l);
+    let (xl, vl, _) = to_hex(h);
+    let vs = _mm_movemask_epi8(_mm_cmpeq_epi8(s, _mm_set1_epi8(b' ' as i8))) as u64;
 
     let hex = _mm_or_si128(xl, _mm_slli_epi16(xh, 4));
     _mm_storeu_si128(&mut v[0] as *mut u8 as *mut __m128i, hex);
-    Some((is_null | mask).trailing_zeros() as usize)
+    (vh & vl & vs) == 0xffff
 }
 
 pub fn parse_hex_body_avx2(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Option<((usize, usize), usize)> {
@@ -132,6 +122,10 @@ pub fn parse_hex_body_avx2(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Opti
     let mut scanned = 0;
     let mut parsed = 0;
     let mut n_elems = 0;
+
+    // the fast path covers only chunks of 16 complete columns before any delimiter. the rest of the
+    // array (a partial chunk, a null column, or an invalid char) is left to the naive parser below.
+    let mut is_fast = !is_in_tail;
 
     unsafe {
         let find_delim = |x0: __m128i, x1: __m128i, x2: __m128i, x3: __m128i, delim: u8| -> usize {
@@ -165,12 +159,20 @@ pub fn parse_hex_body_avx2(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Opti
 
             let parse_len = parse_len.min(scan_len);
             parsed += parse_len;
-            n_elems += parse_multi(x0, x1, x2, x3, (parse_len + 1) / 3, &mut dst[n_elems..])?;
+
+            is_fast = is_fast && parse_len == 48 && parse_16_columns(x0, x1, x2, x3, &mut dst[n_elems..]);
+            if is_fast {
+                n_elems += 16;
+            }
 
             if scan_len < 48 {
                 break;
             }
         }
+    }
+
+    if parsed > 3 * n_elems {
+        n_elems += parse_hex_columns_naive(&src[3 * n_elems..parsed], &mut dst[n_elems..])?;
     }
     Some(((scanned, parsed), n_elems))
 }

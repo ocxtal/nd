@@ -28,9 +28,7 @@ impl PatchFeeder {
 
     fn fill_buf(&mut self) -> Result<(usize, usize)> {
         // offset is set usize::MAX once the source reached EOF
-        if self.offset == usize::MAX {
-            return Ok((usize::MAX, 0));
-        }
+        // debug_assert!(self.patch.offset != usize::MAX);
 
         // flush the current buffer, then read the next line
         self.buf.clear();
@@ -56,7 +54,7 @@ impl PatchFeeder {
             return Err(anyhow!(
                 "patch records must not overlap each other (offset = {}, between {})",
                 offset + span,
-                &self.src.format_cache(true)
+                self.src.format_cache(true)
             ));
         }
         Ok(span)
@@ -72,17 +70,25 @@ pub struct PatchStream {
 }
 
 impl PatchStream {
-    pub fn new(src: Box<dyn ByteStream>, patch: Box<dyn ByteStream>, format: &InoutFormat) -> Self {
+    pub fn new(src: Box<dyn ByteStream>, patch: Box<dyn ByteStream>, format: &InoutFormat) -> Result<Self> {
         let mut patch = PatchFeeder::new(patch, format);
-        patch.fill_buf().unwrap();
+        patch.fill_buf()?;
 
-        PatchStream {
+        Ok(PatchStream {
             src,
             patch,
             buf: StreamBuf::new(),
             skip: 0,
             offset: 0,
+        })
+    }
+
+    // discard the patch records that were not applied (i.e., located after the end of the stream)
+    pub fn skip_remaining_patches(&mut self) -> Result<()> {
+        while self.patch.offset != usize::MAX {
+            self.patch.fill_buf()?;
         }
+        Ok(())
     }
 }
 
@@ -106,6 +112,10 @@ impl ByteStream for PatchStream {
 
             let is_eof = loop {
                 if rem_len == 0 {
+                    // reached the end of the original stream; apply insertions anchored exactly at the end
+                    while self.patch.offset == self.offset {
+                        self.patch.feed(self.offset, buf)?;
+                    }
                     break true;
                 }
 
@@ -119,9 +129,12 @@ impl ByteStream for PatchStream {
                 let (fwd_stream, rem_stream) = stream.split_at(fwd_len);
                 buf.extend_from_slice(fwd_stream);
 
+                // if there is no remaining patch line, rem_len always becomes 0
+                // note: patch.offset == usize::MAX there
                 if rem_len == 0 {
                     break false;
                 }
+                debug_assert!(self.patch.offset != usize::MAX);
 
                 // region that is overwritten by patch
                 let patch_span = self.patch.feed(self.offset, buf)?;
@@ -165,7 +178,7 @@ mod tests {
     fn test_patch_overlap() {
         let input = Box::new(MockSource::new([0u8; 256].as_slice()));
         let patch = Box::new(MockSource::new(b"0000 03 | 01 02 03 \n0001 03 | 01 02 03"));
-        let mut src = PatchStream::new(input, patch, &InoutFormat::from_str("xxx").unwrap());
+        let mut src = PatchStream::new(input, patch, &InoutFormat::from_str("xxx").unwrap()).unwrap();
         assert!(src.fill_buf(1).is_err());
     }
 
@@ -173,8 +186,8 @@ mod tests {
         ( $inner: ident, $input: expr, $patch: expr, $expected: expr ) => {{
             let input = Box::new(MockSource::new($input.as_slice()));
             let patch = Box::new(MockSource::new($patch.as_slice()));
-            let src = PatchStream::new(input, patch, &InoutFormat::from_str("xxx").unwrap());
-            $inner(src, $expected);
+            let src = PatchStream::new(input, patch, &InoutFormat::from_str("xxx").unwrap()).unwrap();
+            $inner(src, $expected.as_slice());
         }};
     }
 
@@ -186,22 +199,24 @@ mod tests {
                 // TODO: non-hex streams
                 test_impl!($inner, b"", b"0000 00 | \n", b"");
                 test_impl!($inner, b"", b"0000 01 | \n", b"");
-                test_impl!($inner, [0x80u8], b"0000 01 | 00\n", &[0x00u8]);
+                test_impl!($inner, [0x80u8], b"0000 01 | 00\n", [0x00u8]);
                 test_impl!($inner, [0x80u8], b"0000 01 | \n", b"");
 
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 01 | 00\n", &[0u8, 0x81, 0x82, 0x83]);
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0001 01 | 00\n", &[0x80u8, 0, 0x82, 0x83]);
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 00 | 00\n", &[0x80u8, 0x81, 0, 0x82, 0x83]);
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 03 | 00\n", &[0u8, 0x83]);
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 04 | 00\n", &[0x80u8, 0x81, 0]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 01 | 00\n", [0u8, 0x81, 0x82, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0001 01 | 00\n", [0x80u8, 0, 0x82, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 00 | 00\n", [0x80u8, 0x81, 0, 0x82, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 03 | 00\n", [0u8, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 04 | 00\n", [0x80u8, 0x81, 0]);
 
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 00 | 00 01 02\n", &[0x80u8, 0x81, 0, 1, 2, 0x82, 0x83]);
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 03 | 00 01 02\n", &[0u8, 1, 2, 0x83]);
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 04 | 00 01 02\n", &[0x80u8, 0x81, 0, 1, 2]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 00 | 00 01 02\n", [0x80u8, 0x81, 0, 1, 2, 0x82, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0004 00 | 00 01 02\n", [0x80u8, 0x81, 0x82, 0x83, 0, 1, 2]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0005 00 | 00 01 02\n", [0x80u8, 0x81, 0x82, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 03 | 00 01 02\n", [0u8, 1, 2, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 04 | 00 01 02\n", [0x80u8, 0x81, 0, 1, 2]);
 
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 00 | \n", &[0x80u8, 0x81, 0x82, 0x83]);
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 03 | \n", &[0x83u8]);
-                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 04 | \n", &[0x80u8, 0x81]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 00 | \n", [0x80u8, 0x81, 0x82, 0x83]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0000 03 | \n", [0x83u8]);
+                test_impl!($inner, [0x80u8, 0x81, 0x82, 0x83], b"0002 04 | \n", [0x80u8, 0x81]);
 
                 test_impl!(
                     $inner,
@@ -215,7 +230,7 @@ mod tests {
                       01c 03\n\
                       020 08 | 80 81 82 83 84\n\
                       02a 01 | \n",
-                    &[
+                    [
                         0x00u8, 0x01, 0x02, 0x03, 0x04,
                         0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0xcc, 0xcd, 0xce, 0xcf,
                         0x20, 0x21, 0x22, 0x23, 0x24,
@@ -227,7 +242,34 @@ mod tests {
                     ]
                 );
 
-                // TODO: longer streams
+                // longer
+                test_impl!(
+                    $inner,
+                    vec![0; 65536],
+                    b"000000 0a | 01 02 03 04 05 06 07 08 09 0a ",
+                    [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].as_slice(), [0; 65526].as_slice()].concat()
+                );
+                test_impl!(
+                    $inner,
+                    vec![0; 65536],
+                    b"008000 0a | 01 02 03 04 05 06 07 08 09 0a ",
+                    [[0; 32768].as_slice(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].as_slice(), [0; 32758].as_slice()].concat()
+                );
+
+                let (patch, raw) = (0..64).fold(
+                    (b"008000 004000 | ".to_vec(), Vec::new()),
+                    |(mut p, mut r), _| {
+                        p.extend_from_slice(b"01 02 03 04 05 06 07 08 09 0a ");
+                        r.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+                        (p, r)
+                    }
+                );
+                test_impl!(
+                    $inner,
+                    vec![0; 65536],
+                    &patch,
+                    [[0; 32768].as_slice(), &raw, [0; 16384].as_slice()].concat()
+                );
             }
         };
     }

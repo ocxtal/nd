@@ -31,7 +31,7 @@ impl Drain {
         }
 
         let file = template.render(|_, _| 0)?;
-        let file = OpenOptions::new().read(false).write(true).create(true).open(file)?;
+        let file = OpenOptions::new().read(false).write(true).create(true).truncate(true).open(file)?;
         Ok(Drain::File(file))
     }
 }
@@ -59,8 +59,8 @@ impl ScatterContext {
                     _ => 0,
                 })?;
 
-                let mut file = if self.files.get(&file).is_some() {
-                    OpenOptions::new().read(false).write(true).append(true).open(file)?
+                let mut file = if self.files.contains(&file) {
+                    OpenOptions::new().read(false).append(true).open(file)?
                 } else {
                     self.files.insert(file.to_string());
                     OpenOptions::new().read(false).write(true).create(true).truncate(true).open(file)?
@@ -118,19 +118,19 @@ impl ScatterDrain {
         self.drain.fill_buf(request, |_, buf| {
             let (is_eof, bytes, count, max_consume) = self.src.fill_segment_buf()?;
             if is_eof {
-                assert_eq!(bytes, max_consume);
+                debug_assert!(bytes == max_consume);
             }
 
             let (stream, segments) = self.src.as_slices();
 
             self.formatter
                 .format_segments(self.offset, stream, &segments[self.src_consumed..count], buf);
-            self.src_consumed += count;
+            self.src_consumed = count;
 
             // consumed bytes and count
             let (bytes, count) = self.src.consume(max_consume)?;
             if is_eof {
-                assert_eq!(bytes, max_consume);
+                debug_assert!(bytes == max_consume);
             }
 
             self.src_consumed -= count;
@@ -149,15 +149,16 @@ impl ScatterDrain {
             }
 
             let (stream, segments) = self.src.as_slices();
+            let base = self.lines + self.src_consumed;
             for (i, s) in segments[self.src_consumed..count].windows(1).enumerate() {
                 self.buf.clear();
                 self.formatter.format_segments(self.offset, stream, s, &mut self.buf);
                 self.file
                     .as_mut()
                     .unwrap()
-                    .dump_segment(&self.buf, self.offset + s[0].pos, self.lines + i)?;
+                    .dump_segment(&self.buf, self.offset + s[0].pos, base + i)?;
             }
-            self.src_consumed += count;
+            self.src_consumed = count;
 
             // consumed bytes and count
             let (bytes, count) = self.src.consume(max_consume)?;

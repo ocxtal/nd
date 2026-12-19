@@ -7,7 +7,7 @@ use crate::params::{BLOCK_SIZE, MARGIN_SIZE};
 use anyhow::Result;
 use std::io::Read;
 
-use rand::{rngs::SmallRng, Rng, SeedableRng};
+use rand::{rngs::SmallRng, RngExt};
 
 pub struct MockSource {
     v: Vec<u8>,
@@ -30,7 +30,7 @@ impl MockSource {
             len: pattern.len(),
             offset: 0,
             chunk_len: 0,
-            rng: SmallRng::from_entropy(),
+            rng: rand::make_rng(),
         }
     }
 
@@ -40,7 +40,7 @@ impl MockSource {
 
         debug_assert!(request > 0);
         let range = request..=std::cmp::max(request, 2 * BLOCK_SIZE);
-        let rand: usize = self.rng.gen_range(range);
+        let rand: usize = self.rng.random_range(range);
         self.chunk_len += std::cmp::min(rand, clip);
 
         let is_eof = self.len == self.offset + self.chunk_len;
@@ -62,7 +62,7 @@ impl Read for MockSource {
         let src = &self.v[self.offset..self.len];
         let len = std::cmp::min(len, src.len());
 
-        (&mut buf[..len]).copy_from_slice(&src[..len]);
+        buf[..len].copy_from_slice(&src[..len]);
         self.offset += len;
 
         Ok(len)

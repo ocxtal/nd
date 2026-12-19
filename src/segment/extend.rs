@@ -4,40 +4,55 @@
 use super::{Segment, SegmentStream};
 use crate::mapper::SegmentMapper;
 use anyhow::{anyhow, Result};
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-#[derive(Debug, PartialEq, Eq, Copy, Clone)]
-struct SorterElement {
-    pos: usize,
-    len: usize,
-    original_end: usize,
+// holds mapped segments until they are exposed in the (start position, end position) order
+pub(super) struct SegmentSorter {
+    heap: BinaryHeap<Reverse<Segment>>,
 }
 
-impl Ord for SorterElement {
-    fn cmp(&self, other: &SorterElement) -> Ordering {
-        let s = (self.pos, self.len, self.original_end);
-        let o = (other.pos, other.len, other.original_end);
-
-        o.cmp(&s)
+impl SegmentSorter {
+    pub(super) fn new() -> Self {
+        SegmentSorter { heap: BinaryHeap::new() }
     }
-}
 
-impl PartialOrd for SorterElement {
-    fn partial_cmp(&self, other: &SorterElement) -> Option<Ordering> {
-        let s = (self.pos, self.len, self.original_end);
-        let o = (other.pos, other.len, other.original_end);
-
-        o.partial_cmp(&s)
+    pub(super) fn push(&mut self, segment: Segment) {
+        self.heap.push(Reverse(segment));
     }
-}
 
-impl From<SorterElement> for Segment {
-    fn from(elem: SorterElement) -> Segment {
-        Segment {
-            pos: elem.pos,
-            len: elem.len,
+    // moves segments to `v` in the sorted order. Before EOF, segments are held back if
+    // any segment that will be pushed later can precede them (i.e., they start at or
+    // after `max_consume`) or if they are not covered by the stream (`bytes`). It
+    // returns `max_consume` shortened not to consume the held segments.
+    pub(super) fn drain(&mut self, is_eof: bool, bytes: usize, max_consume: usize, v: &mut Vec<Segment>) -> usize {
+        while let Some(&Reverse(s)) = self.heap.peek() {
+            if !is_eof && (s.pos >= max_consume || s.tail() > bytes) {
+                return std::cmp::min(max_consume, s.pos);
+            }
+            self.heap.pop();
+
+            let tail = std::cmp::min(s.tail(), bytes);
+            if s.pos < tail {
+                v.push(Segment {
+                    pos: s.pos,
+                    len: tail - s.pos,
+                });
+            }
         }
+        max_consume
+    }
+
+    pub(super) fn consume(&mut self, bytes: usize) {
+        if bytes == 0 || self.heap.is_empty() {
+            return;
+        }
+
+        let mut v = std::mem::take(&mut self.heap).into_vec();
+        for Reverse(s) in &mut v {
+            s.pos -= bytes;
+        }
+        self.heap = BinaryHeap::from(v);
     }
 }
 
@@ -47,7 +62,7 @@ pub struct ExtendStream {
 
     // sorter; needed to reorder the segments when the start positions of the mapped
     // segments are derived from the end positions of the source segments
-    sorter: BinaryHeap<SorterElement>,
+    sorter: SegmentSorter,
 
     // #segments that are not consumed in the source but already accumulated to `acc`
     // note: not the count from the beginning of the source stream
@@ -74,7 +89,7 @@ impl ExtendStream {
         Ok(ExtendStream {
             src,
             segments: Vec::new(),
-            sorter: BinaryHeap::new(),
+            sorter: SegmentSorter::new(),
             src_scanned: 0,
             max_consume: 0,
             mappers,
@@ -100,22 +115,19 @@ impl ExtendStream {
         self.max_consume = max_consume;
     }
 
-    fn extend_segment_buf(&mut self, is_eof: bool, count: usize, bytes: usize) {
-        let tail = if is_eof { bytes } else { usize::MAX };
-
-        let map_segment = |m: &SegmentMapper, segment: &Segment| -> Option<SorterElement> {
+    fn extend_segment_buf(&mut self, count: usize) {
+        let map_segment = |m: &SegmentMapper, segment: &Segment| -> Option<Segment> {
             let s = [segment.pos as isize, segment.tail() as isize];
             let (start, end) = m.evaluate(&s, &s);
 
-            let start = (start.max(0) as usize).min(tail);
-            let end = (end.max(0) as usize).min(tail);
+            let start = start.max(0) as usize;
+            let end = end.max(0) as usize;
 
             // record the segment
             if start < end {
-                Some(SorterElement {
+                Some(Segment {
                     pos: start,
                     len: end - start,
-                    original_end: segment.tail(),
                 })
             } else {
                 None
@@ -125,39 +137,27 @@ impl ExtendStream {
         let (_, segments) = self.src.as_slices();
 
         // first map all the source segment pairs with `mappers`
-        if count > self.src_scanned {
-            for next in &segments[self.src_scanned..count] {
-                for mapper in &self.mappers {
-                    if let Some(s) = map_segment(mapper, next) {
-                        self.sorter.push(s);
-                    }
+        debug_assert!(count >= self.src_scanned);
+        for next in &segments[self.src_scanned..count] {
+            for mapper in &self.mappers {
+                if let Some(s) = map_segment(mapper, next) {
+                    self.sorter.push(s);
                 }
             }
         }
 
         // all source segments are mapped; save the source-scanning states
         self.src_scanned = count;
-
-        // then sort the mapped segments into `self.segments` array
-        let tail = if is_eof { usize::MAX } else { bytes };
-        while let Some(s) = self.sorter.peek() {
-            if s.original_end > tail {
-                break;
-            }
-
-            let s = self.sorter.pop().unwrap();
-            self.segments.push(s.into());
-        }
     }
 }
 
 impl SegmentStream for ExtendStream {
     fn fill_segment_buf(&mut self) -> Result<(bool, usize, usize, usize)> {
         let (is_eof, bytes, count, max_consume) = self.src.fill_segment_buf()?;
-        self.extend_segment_buf(is_eof, count, bytes);
+        self.extend_segment_buf(count);
 
-        // update max_consume
         self.update_max_consume(is_eof, bytes, max_consume);
+        self.max_consume = self.sorter.drain(is_eof, bytes, self.max_consume, &mut self.segments);
         let max_consume = std::cmp::min(max_consume, self.max_consume);
 
         Ok((is_eof, bytes, self.segments.len(), max_consume))
@@ -182,6 +182,7 @@ impl SegmentStream for ExtendStream {
         for s in &mut self.segments {
             s.pos -= bytes;
         }
+        self.sorter.consume(bytes);
         self.max_consume -= bytes;
 
         Ok((bytes, from))
@@ -446,8 +447,8 @@ mod tests {
             let pitch = 1000;
             let repeat = 2;
 
-            let mut rng = rand::thread_rng();
-            let v = (0..pitch * repeat).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+            let mut rng = rand::rng();
+            let v = (0..pitch * repeat).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
 
             let guide = gen_guide($pattern, pitch, repeat);
             let expected = repeat_pattern($merged, pitch, repeat);
@@ -506,6 +507,29 @@ mod tests {
                         (810..890).into(),
                     ],
                     "s + 10..e - 10"
+                );
+
+                // multiple mappers
+                test_long_impl!(
+                    $inner,
+                    &pattern,
+                    &[
+                        (80..90).into(),
+                        (180..190).into(),
+                        (230..240).into(),
+                        (280..290).into(),
+                        (310..320).into(),
+                        (380..390).into(),
+                        (420..430).into(),
+                        (460..470).into(),
+                        (480..490).into(),
+                        (610..620).into(),
+                        (680..690).into(),
+                        (780..790).into(),
+                        (820..830).into(),
+                        (910..920).into(),
+                    ],
+                    "e + 10..e + 20, s - 20..s - 10"
                 );
 
                 // e..s

@@ -74,16 +74,21 @@ impl Zipper {
         let request = (request + self.srcs.len() - 1) / self.srcs.len();
 
         // bulk_len is the minimum valid slice length among the source buffers
-        let mut is_eof = true;
+        let mut eof_len = usize::MAX; // minimum length among the sources reached EOF
         let mut len = usize::MAX;
         for src in &mut self.srcs {
             let (x, y) = src.fill_buf(request)?;
-            is_eof = is_eof && x;
+            if x {
+                eof_len = std::cmp::min(eof_len, y);
+            }
             len = std::cmp::min(len, y);
         }
 
         // teardown
         let len = (len / self.word_size) * self.word_size;
+
+        // the zipped stream ends at the end of the shortest source
+        let is_eof = eof_len != usize::MAX && (eof_len / self.word_size) * self.word_size == len;
 
         // initialize the pointer cache (used in `gather_impl`)
         for (src, ptr) in self.srcs.iter_mut().zip(self.ptrs.iter_mut()) {
@@ -411,12 +416,12 @@ mod tests {
     test_clamped!(test_zip_clampled_all_at_once, test_stream_all_at_once);
 
     fn gen_pattern(word_size: usize, len: usize, count: usize, clamp: bool) -> (Vec<Vec<u8>>, Vec<u8>) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         // first generate random bytes for the sources
         let mut srcs = Vec::new();
         for _ in 0..count {
-            let s = (0..len).map(|_| rng.gen::<u8>()).collect::<Vec<u8>>();
+            let s = (0..len).map(|_| rng.random::<u8>()).collect::<Vec<u8>>();
             srcs.push(s);
         }
 
@@ -486,6 +491,34 @@ mod tests {
     test_long!(test_zip_long_random_len, test_stream_random_len);
     test_long!(test_zip_long_random_consume, test_stream_random_consume);
     test_long!(test_zip_long_all_at_once, test_stream_all_at_once);
+
+    macro_rules! test_unbounded {
+        ( $name: ident, $inner: ident ) => {
+            #[test]
+            fn $name() {
+                use crate::byte::ZeroStream;
+
+                macro_rules! test_unbounded_impl {
+                    ( $word_size: expr, $input: expr, $expected: expr ) => {{
+                        let srcs: Vec<Box<dyn ByteStream>> = vec![
+                            Box::new(RawStream::new(Box::new(MockSource::new($input)), $word_size, 0)),
+                            Box::new(ZeroStream::new(usize::MAX, 0)),
+                        ];
+                        $inner(ZipStream::new(srcs, $word_size), $expected);
+                    }};
+                }
+
+                test_unbounded_impl!(1, b"", b"");
+                test_unbounded_impl!(1, b"abc", b"a\0b\0c\0");
+                test_unbounded_impl!(2, b"abcd", b"ab\0\0cd\0\0");
+                test_unbounded_impl!(3, b"abcd", b"abc\0\0\0d\0\0\0\0\0");
+            }
+        };
+    }
+
+    test_unbounded!(test_zip_unbounded_random_len, test_stream_random_len);
+    test_unbounded!(test_zip_unbounded_random_consume, test_stream_random_consume);
+    test_unbounded!(test_zip_unbounded_all_at_once, test_stream_all_at_once);
 }
 
 // end of zip.rs

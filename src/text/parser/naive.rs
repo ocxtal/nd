@@ -20,7 +20,7 @@ pub fn parse_hex_single_naive(src: &[u8]) -> Option<(u64, usize)> {
 
     let mut hex = 0;
     for (i, &x) in src[..16].iter().enumerate() {
-        if x == b' ' || x == b'\n' {
+        if x == b' ' || x == b'\n' || x == b':' {
             return Some((hex, i));
         }
 
@@ -57,8 +57,14 @@ pub fn parse_hex_body_naive(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Opt
     let parse_len = find_first_match(b'|');
     let parse_len = parse_len.min(scan_len);
 
+    let n_elems = parse_hex_columns_naive(&src[..parse_len], dst)?;
+    Some(((scan_len, parse_len), n_elems))
+}
+
+pub fn parse_hex_columns_naive(src: &[u8], dst: &mut [u8]) -> Option<usize> {
+    // the SIMD parsers fall back to this for the columns that their fast path doesn't handle
     let mut n_elems = 0;
-    for (i, x) in src[..parse_len.min(scan_len)].chunks(3).enumerate() {
+    for (i, x) in src.chunks(3).enumerate() {
         if x.len() < 2 || x[0] == b' ' && x[1] == b' ' {
             break;
         }
@@ -72,16 +78,16 @@ pub fn parse_hex_body_naive(is_in_tail: bool, src: &[u8], dst: &mut [u8]) -> Opt
         dst[i] = (to_hex(x[0]) << 4) | to_hex(x[1]);
         n_elems = i + 1;
     }
-
-    Some(((scan_len, parse_len), n_elems))
+    Some(n_elems)
 }
 
 pub fn parse_dec_single(src: &[u8]) -> Option<(u64, usize)> {
     assert!(src.len() >= 16);
 
-    let mut n = 0;
-    for (i, &x) in src.iter().enumerate() {
-        if x == b' ' {
+    // u64::MAX has 20 digits; we accept at most 20 digits followed by a delimiter
+    let mut n: u64 = 0;
+    for (i, &x) in src.iter().take(21).enumerate() {
+        if x == b' ' || x == b'\n' || x == b':' {
             return Some((n, i));
         }
 
@@ -89,8 +95,10 @@ pub fn parse_dec_single(src: &[u8]) -> Option<(u64, usize)> {
             return None;
         }
 
-        n = n * 10 + (x - b'0') as u64;
+        n = n.checked_mul(10)?.checked_add((x - b'0') as u64)?;
     }
+
+    // no tail delimiter found
     None
 }
 

@@ -8,13 +8,11 @@ use std::collections::HashMap;
 
 use crate::eval::{Rpn, VarAttr};
 
-#[derive(Debug)]
 struct TemplateElement {
     fixed: String,
     var: Option<(Rpn, NumFmt)>,
 }
 
-#[derive(Debug)]
 pub struct Template {
     elems: Vec<TemplateElement>,
 }
@@ -24,7 +22,7 @@ impl Template {
         // parsing std::fmt-style formatter string
         // TODO: is there any good crate to do this? better avoid re-inventing wheels...
         let brace_matcher = Regex::new(r"\{.*?\}").unwrap();
-        let arg_matcher = Regex::new(r"\{((?:\([^:]*\))|[a-zA-Z]*)(:{0,1}.*)\}").unwrap();
+        let arg_matcher = Regex::new(r"^\{((?:\([^:]*\))|[a-zA-Z]*)(?::(.*))?\}$").unwrap();
 
         let mut elems = Vec::new();
         let mut i = 0;
@@ -39,8 +37,7 @@ impl Template {
             let name = args.get(1).unwrap();
             let name = Rpn::new(name.as_str(), vars)?;
 
-            let spec = args.get(2).unwrap();
-            let spec = if spec.as_str().is_empty() { "" } else { &spec.as_str()[1..] };
+            let spec = args.get(2).map_or("", |x| x.as_str());
             let spec = NumFmt::from_str(spec)?;
 
             // expression (variable) and formatter specifier are both sane; move onto composing TemplateElement
@@ -128,6 +125,13 @@ fn test_template_new() {
     assert!(Template::from_str("{(a & 0x01):02x}", Some(&vars)).is_ok());
 
     assert!(Template::from_str("{a + 1:}", Some(&vars)).is_err());
+
+    assert!(Template::from_str("{a2}", Some(&vars)).is_err());
+    assert!(Template::from_str("out_{a2}.bin", Some(&vars)).is_err());
+    assert!(Template::from_str("{a1:x}", Some(&vars)).is_err());
+    assert!(Template::from_str("{(a)+1}", Some(&vars)).is_err());
+    assert!(Template::from_str("{(a) + 1}", Some(&vars)).is_err());
+    assert!(Template::from_str("{(a)x}", Some(&vars)).is_err());
 }
 
 #[test]
@@ -145,21 +149,21 @@ fn test_template_has_variable() {
         };
     }
 
-    assert_eq!(has_variable!(""), false);
-    assert_eq!(has_variable!("name"), false);
+    assert!(!has_variable!(""));
+    assert!(!has_variable!("name"));
 
-    assert_eq!(has_variable!("{a}"), true);
-    assert_eq!(has_variable!("prefix{a}"), true);
-    assert_eq!(has_variable!("{a}suffix"), true);
-    assert_eq!(has_variable!("prefix{a}suffix"), true);
+    assert!(has_variable!("{a}"));
+    assert!(has_variable!("prefix{a}"));
+    assert!(has_variable!("{a}suffix"));
+    assert!(has_variable!("prefix{a}suffix"));
 
-    assert_eq!(has_variable!("{a}"), true);
-    assert_eq!(has_variable!("{a:}"), true);
-    assert_eq!(has_variable!("{a:x}"), true);
+    assert!(has_variable!("{a}"));
+    assert!(has_variable!("{a:}"));
+    assert!(has_variable!("{a:x}"));
 
-    assert_eq!(has_variable!("{(a + 1)}"), true);
-    assert_eq!(has_variable!("{(a + 1):}"), true);
-    assert_eq!(has_variable!("{(a + 1):x}"), true);
+    assert!(has_variable!("{(a + 1)}"));
+    assert!(has_variable!("{(a + 1):}"));
+    assert!(has_variable!("{(a + 1):x}"));
 }
 
 #[test]
@@ -193,6 +197,9 @@ fn test_template_render() {
     // expressions
     test!("{(2 * a + 1):}", "1");
     test!("{(2 * a + 1):} {(b | 0x02):} {(c @ c):}", "1 3 4");
+    test!("{(b):02}", "01");
+    test!("{(b + 1)}.bin", "2.bin");
+    test!("{b::>3}", "::1");
 }
 
 // end of template.rs

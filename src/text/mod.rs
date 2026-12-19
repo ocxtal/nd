@@ -6,16 +6,41 @@ pub mod formatter;
 pub mod parser;
 
 pub use self::formatter::TextFormatter;
-pub use self::parser::TextParser;
 
 use anyhow::{anyhow, Result};
-use std::collections::HashMap;
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColumnFormat {
+    None,
+    Binary,
+    Decimal,
+    Hexadecimal,
+    Struct(String),
+}
+
+impl ColumnFormat {
+    fn from_str(s: &str) -> Result<Self> {
+        if s.is_empty() {
+            return Err(anyhow!("empty column format specifier"));
+        }
+
+        let b = s.as_bytes();
+        match (b[0], b.len() > 1) {
+            (b'n', false) => Ok(ColumnFormat::None),
+            (b'b', false) => Ok(ColumnFormat::Binary),
+            (b'd', false) => Ok(ColumnFormat::Decimal),
+            (b'x', false) => Ok(ColumnFormat::Hexadecimal),
+            (b'@' | b'=' | b'<' | b'>' | b'!', true) => Ok(ColumnFormat::Struct(s.to_string())),
+            _ => Err(anyhow!("unrecognized input/output format specifier: {s:?}")),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct InoutFormat {
-    pub offset: u8, // in {'b', 'd', 'x'}
-    pub span: u8,   // in {'b', 'd', 'x'}
-    pub body: u8,   // in {'b', 'd', 'x', 'a'}
+    pub offset: ColumnFormat,
+    pub span: ColumnFormat,
+    pub body: ColumnFormat,
 
     // the minimum number of columns of the body part when formatting;
     // ignored in parsing
@@ -23,80 +48,73 @@ pub struct InoutFormat {
 }
 
 impl InoutFormat {
-    fn new(sig: &str, cols: usize) -> Self {
-        debug_assert!(sig.len() == 3);
+    fn new(offset: &str, span: &str, body: &str, cols: usize) -> Result<Self> {
+        let offset = ColumnFormat::from_str(offset)?;
+        let span = ColumnFormat::from_str(span)?;
+        let body = ColumnFormat::from_str(body)?;
 
-        let sig = sig.as_bytes();
-        let offset = sig[0];
-        let span = sig[1];
-        let body = sig[2];
-
-        InoutFormat { offset, span, body, cols }
+        Ok(InoutFormat { offset, span, body, cols })
     }
 
-    pub fn from_str_with_columns(config: &str, cols: usize) -> Result<Self> {
-        let map = [
-            // shorthand form
-            ("x", "xxx"),
-            ("b", "nnb"),
-            ("d", "ddd"),
-            ("a", "xxa"),
-            // complete form; allowed combinations
-            ("nna", "nna"),
-            ("nnb", "nnb"),
-            ("nnx", "nnx"),
-            ("dda", "dda"),
-            ("ddd", "ddd"),
-            ("ddx", "ddx"),
-            ("dxa", "dxa"),
-            ("dxd", "dxd"),
-            ("dxx", "dxx"),
-            ("xda", "xda"),
-            ("xdd", "xdd"),
-            ("xdx", "xdx"),
-            ("xxa", "xxa"),
-            ("xxd", "xxd"),
-            ("xxx", "xxx"),
-        ];
-        let map: HashMap<&str, &str> = map.iter().cloned().collect();
-
-        match map.get(config) {
-            Some(x) => Ok(InoutFormat::new(x, cols)),
-            _ => Err(anyhow!("unrecognized input / output format signature: {:?}", config)),
+    pub fn from_str_with_columns(sig: &str, cols: usize) -> Result<Self> {
+        if sig.is_empty() {
+            return Err(anyhow!("empty input/output format signature: {sig:?}"));
         }
+
+        // shorthand forms; for compatibility
+        match sig {
+            "b" | "nnb" => return InoutFormat::new("n", "n", "b", cols),
+            "d" | "ddx" => return InoutFormat::new("d", "d", "x", cols),
+            "x" | "xxx" => return InoutFormat::new("x", "x", "x", cols),
+            "nnx" => return InoutFormat::new("n", "n", "x", cols),
+            _ => {}
+        }
+
+        // we need ',' delimiters for the complete forms
+        let sigs = sig.split(',').collect::<Vec<_>>();
+        if sigs.len() > 3 {
+            return Err(anyhow!("unrecognized input/output format: {sig:?}"));
+        }
+
+        #[allow(clippy::get_first)]
+        InoutFormat::new(
+            sigs.get(0).unwrap_or(&"x"),
+            sigs.get(1).unwrap_or(&"x"),
+            sigs.get(2).unwrap_or(&"x"),
+            cols,
+        )
     }
 
     pub fn from_str(config: &str) -> Result<Self> {
         Self::from_str_with_columns(config, 16)
     }
 
-    // pub fn input_default() -> Self {
-    //     InoutFormat {
-    //         offset: b'n',
-    //         span: b'n',
-    //         body: b'b',
-    //     }
-    // }
-
-    // pub fn output_default() -> Self {
-    //     InoutFormat {
-    //         offset: b'x',
-    //         span: b'x',
-    //         body: b'x',
-    //     }
-    // }
-
     pub fn is_gapless(&self) -> bool {
-        self.offset == b'n' && self.span == b'n'
+        self.offset == ColumnFormat::None && self.span == ColumnFormat::None
     }
 
     pub fn is_binary(&self) -> bool {
-        self.is_gapless() && self.body == b'b'
+        self.is_gapless() && self.body == ColumnFormat::Binary
     }
 
-    // pub fn has_location(&self) -> bool {
-    //     self.offset != b'n' && self.span != b'n'
-    // }
+    pub fn is_parsable(&self) -> bool {
+        use ColumnFormat::*;
+
+        let is_header_parsable = |x: &ColumnFormat| matches!(x, None | Decimal | Hexadecimal);
+        let is_body_parsable = |x: &ColumnFormat| matches!(x, None | Hexadecimal);
+
+        self.is_binary() || (is_header_parsable(&self.offset) && is_header_parsable(&self.span) && is_body_parsable(&self.body))
+    }
+
+    pub fn is_formattable(&self) -> bool {
+        use ColumnFormat::*;
+
+        self.is_binary()
+            || matches!(
+                (&self.offset, &self.span, &self.body),
+                (Hexadecimal, Hexadecimal, Hexadecimal) | (None, None, Hexadecimal) | (Decimal, Decimal, Hexadecimal)
+            )
+    }
 }
 
 // end of mod.rs
