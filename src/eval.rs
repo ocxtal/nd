@@ -189,7 +189,7 @@ where
         prefix_base = 1024;
     };
 
-    Some(prefix_base.pow(n))
+    prefix_base.checked_pow(n)
 }
 
 fn parse_val<I>(first: char, it: &mut Peekable<I>) -> Option<Token>
@@ -217,40 +217,35 @@ where
         }
     };
 
-    let mut skip_mask = 1u64;
-    let mut push_skip_mask = |skip: bool| {
-        skip_mask = (skip_mask << 1) | (skip as u64);
-    };
-
-    let mut i = 0;
-    let mut digits = [0u8; 32];
-    let mut push_digit = |digit: i64| {
-        digits[i] = digit as u8;
-        i += 1;
-    };
-
-    let (skip, digit) = parse_char(first, num_base)?;
-    push_skip_mask(skip);
-    push_digit(digit);
-
-    while let Some((skip, digit)) = parse_char(*it.peek().unwrap_or(&'\n'), num_base) {
-        push_skip_mask(skip);
-        if !skip {
-            push_digit(digit);
-        }
-        it.next()?;
-    }
-
     // filler character, '_', must not appear at the head or tail, and must not appear contiguously.
-    if (skip_mask & ((skip_mask << 1) | 1)) != 0 {
+    let (skip, digit) = parse_char(first, num_base)?;
+    if skip {
         return None;
     }
-    let mut val = 0;
-    for &digit in &digits[..i] {
-        if digit as i64 >= num_base {
+
+    let mut val: i64 = 0;
+    let mut push_digit = |digit: i64| -> Option<()> {
+        if digit >= num_base {
             return None;
         }
-        val = val * num_base + digit as i64;
+        val = val.checked_mul(num_base)?.checked_add(digit)?;
+        Some(())
+    };
+    push_digit(digit)?;
+
+    let mut prev_skip = false;
+    while let Some((skip, digit)) = parse_char(*it.peek().unwrap_or(&'\n'), num_base) {
+        if skip && prev_skip {
+            return None;
+        }
+        if !skip {
+            push_digit(digit)?;
+        }
+        prev_skip = skip;
+        it.next()?;
+    }
+    if prev_skip {
+        return None;
     }
 
     let scaler = match it.peek() {
@@ -262,7 +257,7 @@ where
         _ => 1,
     };
 
-    Some(Val(val * scaler))
+    Some(Val(val.checked_mul(scaler)?))
 }
 
 fn parse_var<I>(first: char, vars: Option<&HashMap<&[u8], VarAttr>>, it: &mut Peekable<I>) -> Option<Token>
@@ -327,7 +322,8 @@ fn mark_prefices(tokens: &mut [Token]) -> Option<()> {
             // prefix followed by an expression
             (Prefix(_), Val(_) | Var(_, _) | VarArr(_) | Paren('(')) => {}
             // binary op; lhs and rhs
-            (Val(_) | Var(_, _) | Paren(']' | ')'), Op(_)) => {}
+            // ('!' and '~' are prefix-only; binary '~' is reserved for internal use)
+            (Val(_) | Var(_, _) | Paren(']' | ')'), Op(x)) if x != '!' && x != '~' => {}
             (Op(_), Val(_) | Var(_, _) | VarArr(_) | Paren('(')) => {}
             // parentheses inner
             (Paren('(' | '['), Val(_) | Var(_, _) | VarArr(_) | Paren('(')) => {}
@@ -451,49 +447,55 @@ fn test_sort_into_rpn() {
     );
 }
 
-fn apply_prefix(c: char, x: i64) -> i64 {
+fn apply_prefix(c: char, x: i64) -> Option<i64> {
     match c {
-        '+' => x,
-        '-' => -x,
-        '!' => !x,
-        'G' => (x >= 0) as i64,
+        '+' => Some(x),
+        '-' => x.checked_neg(),
+        '!' => Some(!x),
+        'G' => Some((x >= 0) as i64),
         _ => panic!("unknown op: {c:?}"),
     }
 }
 
-fn apply_op(c: char, x: i64, y: i64) -> i64 {
+fn checked_pow(x: i64, y: i64) -> Option<i64> {
+    if y < 0 {
+        return Some(0); // FIXME
+    }
+    match (u32::try_from(y), x) {
+        (Ok(y), _) => x.checked_pow(y),
+        (Err(_), 0 | 1) => Some(x),
+        (Err(_), -1) => Some(if y & 0x01 == 0 { 1 } else { -1 }),
+        _ => None,
+    }
+}
+
+fn apply_op(c: char, x: i64, y: i64) -> Option<i64> {
     match c {
-        '+' => x + y,
-        '-' => x - y,
-        '#' => -(x + y),
-        '~' => -(x - y),
-        '*' => x * y,
-        '/' => x / y,
-        '%' => x % y,
-        '&' => x & y,
-        '|' => x | y,
-        '^' => x ^ y,
+        '+' => x.checked_add(y),
+        '-' => x.checked_sub(y),
+        '#' => x.checked_add(y)?.checked_neg(),
+        '~' => x.checked_sub(y)?.checked_neg(),
+        '*' => x.checked_mul(y),
+        '/' => x.checked_div(y),
+        '%' => x.checked_rem(y),
+        '&' => Some(x & y),
+        '|' => Some(x | y),
+        '^' => Some(x ^ y),
         '<' => {
             if y >= 0 {
-                x << ((y as usize) & 0x3f)
+                Some(x << ((y as usize) & 0x3f))
             } else {
-                x >> ((-y as usize) & 0x3f)
+                Some(x >> ((y.wrapping_neg() as usize) & 0x3f))
             }
         }
         '>' => {
             if y >= 0 {
-                x >> ((y as usize) & 0x3f)
+                Some(x >> ((y as usize) & 0x3f))
             } else {
-                x << ((-y as usize) & 0x3f)
+                Some(x << ((y.wrapping_neg() as usize) & 0x3f))
             }
         }
-        '@' => {
-            if y >= 0 {
-                x.pow(y as u32)
-            } else {
-                0
-            }
-        } // FIXME
+        '@' => checked_pow(x, y),
         _ => panic!("unknown op: {c:?}"),
     }
 }
@@ -608,25 +610,26 @@ fn test_gather_sign2() {
     assert_eq!(gather_sign2('-', '~', '-'), '-');
 }
 
-fn save_and_flip(tokens: &mut [(Token, usize)], slot: usize, token: Token, lhs: usize) {
+fn save_and_flip(tokens: &mut [(Token, usize)], slot: usize, token: Token, lhs: usize) -> Option<()> {
     // this function stores token (binary op) at tokens[slot]. before storing the token,
     // it checks the rhs of the op, and flip the sign of the rhs if possible to keep
     // the root op commutative.
     match (tokens[slot - 1], token) {
         ((Val(x), _), Op(op)) if is_addsub(op) => {
             let (s, op) = peel_rhs_sign_from_op(op);
-            tokens[slot - 1] = (Val(apply_prefix(s, x)), 0);
+            tokens[slot - 1] = (Val(apply_prefix(s, x)?), 0);
             tokens[slot] = (Op(op), lhs);
         }
         ((Var(id, c), rlhs), Op(op)) if is_addsub(op) => {
             let (s, op) = peel_rhs_sign_from_op(op);
-            tokens[slot - 1] = (Var(id, apply_prefix(s, c)), rlhs);
+            tokens[slot - 1] = (Var(id, apply_prefix(s, c)?), rlhs);
             tokens[slot] = (Op(op), lhs);
         }
         _ => {
             tokens[slot] = (token, lhs);
         }
     }
+    Some(())
 }
 
 fn rotate_left(tokens: &mut [(Token, usize)]) -> Option<(bool, usize)> {
@@ -650,8 +653,8 @@ fn rotate_left(tokens: &mut [(Token, usize)]) -> Option<(bool, usize)> {
                 let (s1, op1) = peel_sign_from_op(op1);
                 let (s2, op2) = peel_sign_from_op(op2);
                 let (op1, op2) = (fuse_sign3(s2, op1, op2), fuse_sign_op(s1, fuse_sign2(s2, op1)));
-                save_and_flip(tokens, root - rlhs, Op(op1), lhs - rlhs);
-                save_and_flip(tokens, root, Op(op2), rlhs);
+                save_and_flip(tokens, root - rlhs, Op(op1), lhs - rlhs)?;
+                save_and_flip(tokens, root, Op(op2), rlhs)?;
 
                 rotated = true;
             }
@@ -693,15 +696,15 @@ fn sort_tokens(tokens: &mut [(Token, usize)]) -> Option<(bool, usize)> {
                 // (x (s1,op1) y) (s2,op2) z = s2(s1(x op1 y) op2 z) = pf1pf2((x op1 y) (s1,op2) z)
                 tokens[lhs - llhs + 1..].rotate_left(llhs);
 
-                save_and_flip(tokens, root - llhs, Op(op2), root - lhs);
-                save_and_flip(tokens, root, Op(op1), llhs);
+                save_and_flip(tokens, root - llhs, Op(op2), root - lhs)?;
+                save_and_flip(tokens, root, Op(op1), llhs)?;
                 return Some((true, root));
             }
             if let ((Var(x, xc), 0), (Var(y, yc), 0)) = (tokens[lhs - 1], tokens[root - 1]) {
                 if x == y {
                     // squash the two nodes if they have the same (non-array) variable id
-                    tokens[lhs - 1].0 = Var(x, apply_op(op2, xc, yc));
-                    save_and_flip(tokens, lhs, Op(op1), 2);
+                    tokens[lhs - 1].0 = Var(x, apply_op(op2, xc, yc)?);
+                    save_and_flip(tokens, lhs, Op(op1), 2)?;
                     return Some((false, lhs));
                 }
             }
@@ -713,13 +716,13 @@ fn sort_tokens(tokens: &mut [(Token, usize)]) -> Option<(bool, usize)> {
                 tokens.rotate_left(ylen);
                 tokens[xlen..].rotate_left(1);
 
-                save_and_flip(tokens, root, Op(swap_op_hands(op)), ylen + 1);
+                save_and_flip(tokens, root, Op(swap_op_hands(op)), ylen + 1)?;
                 return Some((false, root));
             }
             if let ((Var(x, xc), 0), (Var(y, yc), 0)) = ((x, xlhs), tokens[root - 1]) {
                 if x == y && is_addsub(op) {
                     // squash the two nodes if they have the same (non-array) variable id
-                    tokens[lhs].0 = Var(x, apply_op(op, xc, yc));
+                    tokens[lhs].0 = Var(x, apply_op(op, xc, yc)?);
                     return Some((false, lhs));
                 }
             }
@@ -743,12 +746,12 @@ fn fold_constants(tokens: &mut [(Token, usize)]) -> Option<usize> {
     match (tokens[lhs].0, tokens[root - 1].0, tokens[root].0) {
         // 2 + 3 => 5 (leaf)
         (Val(x), Val(y), Op(op)) => {
-            tokens[lhs].0 = Val(apply_op(op, x, y));
+            tokens[lhs].0 = Val(apply_op(op, x, y)?);
             Some(lhs)
         }
         // x 2 * => x(2)
         (Var(id, c), Val(x), Op('*')) => {
-            tokens[lhs].0 = Var(id, c * x);
+            tokens[lhs].0 = Var(id, c.checked_mul(x)?);
             Some(lhs)
         }
         // (x + 2) + 3 => x + 5
@@ -758,8 +761,8 @@ fn fold_constants(tokens: &mut [(Token, usize)]) -> Option<usize> {
                 let (s2, op2) = peel_sign_from_op(op2);
                 let (op1, op2) = (fuse_sign_op(fuse_sign2(s1, s2), op1), fuse_sign3(s1, op1, op2));
 
-                tokens[lhs - 1].0 = Val(apply_op(op2, x, y));
-                save_and_flip(tokens, lhs, Op(op1), 2);
+                tokens[lhs - 1].0 = Val(apply_op(op2, x, y)?);
+                save_and_flip(tokens, lhs, Op(op1), 2)?;
                 Some(lhs)
             } else {
                 Some(root)
@@ -801,11 +804,11 @@ fn remove_identity(tokens: &mut [(Token, usize)]) -> Option<usize> {
         (_, Val(x), Op(op)) if is_id(op, x) => Some(lhs),
         (_, Var(_, 0), Op(op)) if is_id(op, 0) => Some(lhs),
         ((Op(op1), llhs), Val(0) | Var(_, 0), Op('#' | '~')) if is_addsub(op1) => {
-            save_and_flip(tokens, lhs, Op(fuse_sign_op('-', op1)), llhs);
+            save_and_flip(tokens, lhs, Op(fuse_sign_op('-', op1)), llhs)?;
             Some(lhs)
         }
         ((Var(id, c), _), Val(0), Op('#' | '~')) => {
-            tokens[lhs].0 = Var(id, apply_prefix('-', c));
+            tokens[lhs].0 = Var(id, apply_prefix('-', c)?);
             Some(lhs)
         }
         ((Var(_, 0), _), x @ (Val(_) | Var(_, _)), Op(op)) if is_addsub(op) => {
@@ -818,8 +821,8 @@ fn remove_identity(tokens: &mut [(Token, usize)]) -> Option<usize> {
             tokens.copy_within(lhs + 1..root, start);
             let root = start + (root - lhs - 2);
             tokens[root].0 = match x {
-                Val(x) => Val(apply_prefix(op, x)),
-                Var(id, c) => Var(id, apply_prefix(op, c)),
+                Val(x) => Val(apply_prefix(op, x)?),
+                Var(id, c) => Var(id, apply_prefix(op, c)?),
                 _ => unreachable!(),
             };
             Some(root)
@@ -887,15 +890,15 @@ fn remove_prefix_unary(tokens: &mut [(Token, usize)]) -> Option<usize> {
             }
         }
         ((Val(x), _), Prefix(s)) => {
-            tokens[lhs].0 = Val(apply_prefix(s, x));
+            tokens[lhs].0 = Val(apply_prefix(s, x)?);
             Some(lhs)
         }
         ((Var(id, c), _), Prefix(s)) if is_addsub(s) => {
-            tokens[lhs].0 = Var(id, apply_prefix(s, c));
+            tokens[lhs].0 = Var(id, apply_prefix(s, c)?);
             Some(lhs)
         }
         ((Op(op), llhs), Prefix(s)) if is_comm_2(op, s) => {
-            save_and_flip(tokens, lhs, Op(fuse_sign_op(s, op)), llhs);
+            save_and_flip(tokens, lhs, Op(fuse_sign_op(s, op)), llhs)?;
             Some(lhs)
         }
         _ => Some(root),
@@ -940,7 +943,7 @@ fn remove_prefix_binary(tokens: &mut [(Token, usize)]) -> Option<usize> {
                 Prefix(s2) => (s2, root - 1),
                 _ => ('+', root),
             };
-            save_and_flip(tokens, root, Op(gather_sign2(s1, op, s2)), root - lhs);
+            save_and_flip(tokens, root, Op(gather_sign2(s1, op, s2)), root - lhs)?;
             Some(root)
         }
         _ => Some(root),
@@ -1002,30 +1005,31 @@ fn is_flippable(tokens: &[(Token, usize)]) -> bool {
     }
 }
 
-fn flip_leaf_signs(tokens: &mut [(Token, usize)]) {
+fn flip_leaf_signs(tokens: &mut [(Token, usize)]) -> Option<()> {
     let root = tokens.len() - 1;
     match tokens[root] {
-        (Val(x), lhs) => tokens[root] = (Val(apply_prefix('-', x)), lhs),
+        (Val(x), lhs) => tokens[root] = (Val(apply_prefix('-', x)?), lhs),
         (Prefix(s), lhs) => tokens[root] = (Prefix(fuse_sign2('-', s)), lhs),
-        (Var(id, c), lhs) => tokens[root] = (Var(id, apply_prefix('-', c)), lhs),
+        (Var(id, c), lhs) => tokens[root] = (Var(id, apply_prefix('-', c)?), lhs),
         (Op(op), lhs) if is_addsub(op) => {
-            flip_leaf_signs(&mut tokens[..root - lhs + 1]);
-            flip_leaf_signs(&mut tokens[root - lhs + 1..root]);
+            flip_leaf_signs(&mut tokens[..root - lhs + 1])?;
+            flip_leaf_signs(&mut tokens[root - lhs + 1..root])?;
         }
         _ => panic!("unexpected token: {:?}", tokens[root]),
     }
+    Some(())
 }
 
-fn canonize_signs(tokens: &mut [(Token, usize)]) {
+fn canonize_signs(tokens: &mut [(Token, usize)]) -> Option<()> {
     let root = tokens.len() - 1;
     if root == 0 {
-        return;
+        return Some(());
     }
 
     // this function flips the sign of the prefix-fused addition ('#') and subtraction ('~')
     match tokens[root] {
         (Op(op @ ('#' | '~')), lhs) if is_flippable(tokens) => {
-            flip_leaf_signs(tokens);
+            flip_leaf_signs(tokens)?;
             tokens[root] = (Op(peel_sign_from_op(op).1), lhs);
         }
         _ => {}
@@ -1034,19 +1038,20 @@ fn canonize_signs(tokens: &mut [(Token, usize)]) {
         // the root node is not an addition / subtraction. recur to the children
         // to find flippable subtree(s)
         (Prefix(_) | Var(_, _), 1) => {
-            canonize_signs(&mut tokens[..root]);
+            canonize_signs(&mut tokens[..root])?;
         }
         (Op(_), lhs) => {
-            canonize_signs(&mut tokens[..root - lhs + 1]);
-            canonize_signs(&mut tokens[root - lhs + 1..root]);
+            canonize_signs(&mut tokens[..root - lhs + 1])?;
+            canonize_signs(&mut tokens[root - lhs + 1..root])?;
         }
         _ => {}
     }
+    Some(())
 }
 
 fn canonize_rpn(tokens: &mut [(Token, usize)]) -> Option<usize> {
     let len = simplify_rpn(tokens)? + 1;
-    canonize_signs(&mut tokens[..len]);
+    canonize_signs(&mut tokens[..len])?;
     Some(len)
 }
 
@@ -1177,6 +1182,7 @@ where
     F: FnMut(usize, i64) -> i64,
 {
     let starved = "stack starved in evaluating expression (internal error)";
+    let arith = "division by zero or arithmetic overflow in evaluating expression";
 
     let mut get = get;
     let mut stack = Vec::new();
@@ -1187,19 +1193,19 @@ where
             }
             (Prefix(op), _) => {
                 let x = stack.last_mut().context(starved)?;
-                *x = apply_prefix(op, *x);
+                *x = apply_prefix(op, *x).context(arith)?;
             }
             (Op(op), _) => {
                 let y = stack.pop().context(starved)?;
                 let x = stack.last_mut().context(starved)?;
-                *x = apply_op(op, *x, y);
+                *x = apply_op(op, *x, y).context(arith)?;
             }
             (Var(id, c), lhs) => {
                 if lhs == 0 {
-                    stack.push(c * get(id, 0));
+                    stack.push(c.checked_mul(get(id, 0)).context(arith)?);
                 } else {
                     let x = stack.last_mut().context(starved)?;
-                    *x = c * get(id, *x);
+                    *x = c.checked_mul(get(id, *x)).context(arith)?;
                 }
             }
             _ => {
@@ -1303,7 +1309,7 @@ impl Rpn {
 
         let mut rpn = sort_into_rpn(&tokens).with_context(|| format!("parenthes not balanced in {input:?}"))?;
 
-        let len = canonize_rpn(&mut rpn).context("failed to canonize rpn (internal error)")?;
+        let len = canonize_rpn(&mut rpn).with_context(|| format!("division by zero or arithmetic overflow in simplifying {input:?}"))?;
         rpn.truncate(len);
 
         Ok(Rpn { rpn })
@@ -1458,6 +1464,50 @@ fn test_parse_int() {
     assert_eq!(parse_int("-12@2").unwrap(), -144);
     assert_eq!(parse_int("(-12)@2").unwrap(), 144);
 
+    assert!(parse_int("1!2").is_err());
+    assert!(parse_int("1 ! 2").is_err());
+    assert!(parse_int("5~2").is_err());
+    assert!(parse_int("5 ~ 2").is_err());
+    assert_eq!(parse_int("5 + ~2").unwrap(), 2);
+    assert_eq!(parse_int("5 - !2").unwrap(), 8);
+
+    assert!(parse_int("1 / 0").is_err());
+    assert!(parse_int("1 % 0").is_err());
+    assert!(parse_int("1 / (2 - 2)").is_err());
+    assert!(parse_int("(-9223372036854775807 - 1) / -1").is_err());
+    assert!(parse_int("(-9223372036854775807 - 1) % -1").is_err());
+    assert!(parse_int("-(-9223372036854775807 - 1)").is_err());
+    assert!(parse_int("9223372036854775807 + 1").is_err());
+    assert!(parse_int("-9223372036854775807 - 2").is_err());
+    assert!(parse_int("4611686018427387904 * 2").is_err());
+    assert!(parse_int("2 @ 64").is_err());
+    assert!(parse_int("2 @ 4294967296").is_err());
+    assert!(parse_int("2 @ 4294967297").is_err());
+    assert_eq!(parse_int("2 @ 62").unwrap(), 1 << 62);
+    assert_eq!(parse_int("1 @ 4294967296").unwrap(), 1);
+    assert_eq!(parse_int("0 @ 4294967296").unwrap(), 0);
+    assert_eq!(parse_int("-1 @ 4294967297").unwrap(), -1);
+    assert_eq!(parse_int("(-1) @ 4294967297").unwrap(), -1);
+    assert_eq!(parse_int("(-1) @ 4294967296").unwrap(), 1);
+    assert_eq!(parse_int("9223372036854775807").unwrap(), i64::MAX);
+    assert_eq!(parse_int("-9223372036854775807 - 1").unwrap(), i64::MIN);
+    assert_eq!(parse_int("1 << -9223372036854775807 - 1").unwrap(), 1);
+
+    assert!(parse_int("9223372036854775808").is_err());
+    assert!(parse_int("100000000000000000000").is_err());
+    assert!(parse_int("0x8000000000000000").is_err());
+    assert!(parse_int("10000Ei").is_err());
+    assert!(parse_int("9223372036854775807k").is_err());
+    assert_eq!(parse_int("0x000000000000000000000000000000001").unwrap(), 1);
+    assert_eq!(parse_int("0x7fff_ffff_ffff_ffff").unwrap(), i64::MAX);
+    assert_eq!(
+        parse_int("0b0000000000000000000000000000000000000000000000000000000000000000000001").unwrap(),
+        1
+    );
+    assert!(parse_int("0x_0000000000000000000000000000000000000000000000000000000000000000001").is_err());
+    assert!(parse_int("0x0000000000000000000000000000000000000000000000000000000000000000001_").is_err());
+    assert!(parse_int("0x00000000000000000000000000000000000000000000000000000000000000000__1").is_err());
+
     assert_eq!(parse_int("1 | 2 & 0").unwrap(), 1);
     assert_eq!(parse_int("2 & 0 | 1").unwrap(), 1);
     assert_eq!(parse_int("1 ^ 3 & 1").unwrap(), 0);
@@ -1477,6 +1527,40 @@ fn test_parse_int() {
     assert!(parse_int("4 + 3;").is_err());
     assert!(parse_int("4 - `3").is_err());
     assert!(parse_int("4,3").is_err());
+}
+
+#[test]
+fn test_eval_rpn_error() {
+    let vars: HashMap<&[u8], VarAttr> = [
+        (b"x".as_slice(), VarAttr { is_array: false, id: 0 }),
+        (b"b".as_slice(), VarAttr { is_array: true, id: 1 }),
+    ]
+    .into_iter()
+    .collect();
+    let get = |id: usize, i: i64| match id {
+        0 => i64::MAX,
+        _ => [0, 5, -1][i as usize],
+    };
+
+    macro_rules! test {
+        ( $input: expr ) => {{
+            let rpn = Rpn::new($input, Some(&vars)).unwrap();
+            assert!(rpn.evaluate(get).is_err(), "{}", $input);
+        }};
+    }
+
+    test!("b[1] / b[0]");
+    test!("b[1] % b[0]");
+    test!("(-x - 1) / b[2]");
+    test!("x + 1");
+    test!("x * 2");
+    test!("2 * x");
+    test!("x @ 2");
+    test!("-x - 2");
+    test!("2 @ (x - 1)");
+
+    let rpn = Rpn::new("b[0] / b[1]", Some(&vars)).unwrap();
+    assert_eq!(rpn.evaluate(get).unwrap(), 0);
 }
 
 pub fn parse_usize(s: &str) -> Result<usize> {
