@@ -9,7 +9,7 @@ alt:
     alt: "nd --inplace --patch patch.txt quick.txt"
   - raw: "cargo install --git https://github.com/ocxtal/nd.git"
     alt: ":"
-  - raw: "cargo msrv --output-format=minimal"
+  - raw: "cargo msrv find --output-format=minimal"
     alt: "cat ../msrv.txt || echo \"1.60.0 (without confirmation)\""
 
 hooks:
