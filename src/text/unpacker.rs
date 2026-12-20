@@ -523,6 +523,7 @@ fn test_unpack() {
     test!("<4p", b"\x02abc", r#""ab""#);
     test!("<4p", b"\x09abc", r#""abc""#);
 
+    // pad bytes are skipped
     test!("<bxxb", b"\x01\x02\x03\x04", "1 4");
 
     test!("<bh", b"", "");
@@ -531,6 +532,7 @@ fn test_unpack() {
 
 #[test]
 fn test_unpack_err() {
+    // no value or zero-sized
     assert!(Unpacker::new("<").is_err());
     assert!(Unpacker::new("<4x").is_err());
     assert!(Unpacker::new("<0s").is_err());
@@ -541,6 +543,7 @@ fn test_unpack_err() {
     assert!(Unpacker::new("<N").is_err());
     assert!(Unpacker::new("<P").is_err());
 
+    // not a multiple of the struct size
     let unpacker = Unpacker::new("<bh").unwrap();
     assert!(unpacker.unpack(b"\x01\x02", &mut Vec::new()).is_err());
     assert!(unpacker.unpack(b"\x01\x02\x00\x03", &mut Vec::new()).is_err());
@@ -584,6 +587,7 @@ fn test_pack() {
     test!(">d", b"3.5", b"\x40\x0c\x00\x00\x00\x00\x00\x00");
     test!("<d", b"-0.0", b"\x00\x00\x00\x00\x00\x00\x00\x80");
 
+    // shorter strings are padded with zeros
     test!("<c", br#""a""#, b"a");
     test!("<c", br#""\"""#, b"\"");
     test!("<4s", br#""a\\\x00\xff""#, b"a\\\x00\xff");
@@ -591,6 +595,7 @@ fn test_pack() {
     test!("<4s", br#""a|b ""#, b"a|b ");
     test!("<4p", br#""ab""#, b"\x02ab\x00");
 
+    // pad bytes are filled with zeros
     test!("<bxxb", b"1 4", b"\x01\x00\x00\x04");
 
     test!("<bh", b"", b"");
@@ -608,6 +613,7 @@ fn test_pack_err() {
         }};
     }
 
+    // out of range or malformed numbers
     test!("<b", b"128");
     test!("<b", b"-129");
     test!("<B", b"-1");
@@ -619,16 +625,19 @@ fn test_pack_err() {
     test!("<?", b"1");
     test!("<f", b"abc");
 
+    // strings not fitting in
     test!("<c", b"a");
     test!("<c", br#""ab""#);
     test!("<4s", br#""abcde""#);
     test!("<4p", br#""abcd""#);
 
+    // malformed strings
     test!("<4s", br#""ab"#);
     test!("<4s", br#""a\q""#);
     test!("<4s", br#""a\x4""#);
     test!("<4s", br#""ab"c"#);
 
+    // not a multiple of the number of values in the struct
     test!("<bh", b"1");
     test!("<bh", b"1 2 3");
 }
