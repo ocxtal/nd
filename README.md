@@ -437,7 +437,7 @@ $ cat dump_0.txt
 
 #### -P, --patch-back CMD
 
-It formats slices sorted by their (start position, end position) to the `--out-format` and feeds them to the stdin of `CMD`. The stdout of the `CMD` is interpreted as a patch to the output byte stream of Stage 2.
+It formats slices sorted by their (start position, end position) to the `--out-format` and feeds them to the stdin of `CMD`. The stdout of the `CMD` is interpreted as a patch in the same format to the output byte stream of Stage 2. The format must have the offset and length columns.
 
 ```console
 $ nd --find "6f" quick.txt | awk '{ printf "%s %s | 4f 4f\n", $1, $2 }'
@@ -459,6 +459,7 @@ It specifies how to parse the input file(s).
   * Bytes not covered by records are filled with the `--filler`. The default value is zero.
   * If the filler is zero, the stream is equivalent to `/dev/zero` patched with the input file (i.e., `nd --patch input.bin /dev/zero`) except that the stream is truncated at `offset + length` of the last record.
 * `nnx` tells nd to read a record of `offset length | array` form and construct a stream by concatenating all `array`s.
+* `x,x,STRUCT` tells nd to read a record of `offset length | values` form, where `values` is in the format of `--out-format x,x,STRUCT`. Pad bytes are filled with zeros, and strings shorter than their sizes are padded with zeros.
 * `b` tells nd to feed the input bytes without parsing. It's the default value of this option.
 
 ```console
@@ -492,6 +493,10 @@ $ nd --width 8,s+2..e-2 quick.txt | nd --in-format b
 It specifies how to format the slices. Note that this option applies to the patch records fed to `CMD`, not the final output, for the `--patch-back` drain.
 
 * `x` tells nd to format each slice to the `offset length | array | mosaic` format.
+* `x,x,STRUCT` tells nd to format each slice to the `offset length | values | mosaic` format, where `values` are the slice unpacked by `STRUCT`, a format string of [Python's struct module](https://docs.python.org/3/library/struct.html).
+  * `STRUCT` must begin with a byte order character, `<`, `>`, `!`, or `=`. Native sizes and alignments (`@`, `n`, `N`, and `P`) are not supported.
+  * The slice is unpacked into one or more structs; its length must be a multiple of the size of `STRUCT`.
+  * `values` are separated by spaces. Integers are in decimal, floating-point numbers are in the shortest form that restores the same value, booleans are `true` or `false`, and `c`, `s`, and `p` are quoted strings with `\"`, `\\`, and `\xNN` escapes. Pad bytes are skipped.
 * `b` tells nd to put raw bytes.
 
 ```console
@@ -502,6 +507,9 @@ $ nd --width 8,s+2..e-2 quick.txt --out-format x
 00000000001a 0004 | 6f 76 65 72                                     | over            
 000000000022 0004 | 20 6c 61 7a                                     |  laz            
 00000000002a 0003 | 67 2e 0a                                        | g..             
+$ nd --width 8 --cut 0..16 quick.txt --out-format 'x,x,<4sI'
+000000000000 0008 | "The " 1667855729 | The quic
+000000000008 0008 | "k br" 544110447 | k brown 
 $ nd --width 8,s+2..e-2 quick.txt --out-format b
 e qubrowx juover lazg.
 ```

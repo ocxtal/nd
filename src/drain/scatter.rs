@@ -124,7 +124,7 @@ impl ScatterDrain {
             let (stream, segments) = self.src.as_slices();
 
             self.formatter
-                .format_segments(self.offset, stream, &segments[self.src_consumed..count], buf);
+                .format_segments(self.offset, stream, &segments[self.src_consumed..count], buf)?;
             self.src_consumed = count;
 
             // consumed bytes and count
@@ -152,7 +152,7 @@ impl ScatterDrain {
             let base = self.lines + self.src_consumed;
             for (i, s) in segments[self.src_consumed..count].windows(1).enumerate() {
                 self.buf.clear();
-                self.formatter.format_segments(self.offset, stream, s, &mut self.buf);
+                self.formatter.format_segments(self.offset, stream, s, &mut self.buf)?;
                 self.file
                     .as_mut()
                     .unwrap()
