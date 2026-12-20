@@ -300,7 +300,6 @@ enum Token<'a> {
 }
 
 fn tokenize(src: &[u8]) -> Result<Vec<Token<'_>>> {
-    // reads space-separated values up to the end or the '|' before the mosaic
     let mut v = Vec::new();
     let mut rem = src;
     loop {
@@ -330,7 +329,6 @@ impl ElemAttr {
     fn unpack(&self, src: &[u8], buf: &mut Vec<u8>) {
         debug_assert!(src.len() == self.elem_size * self.count);
 
-        // zero-extended
         let int = || {
             let mut x = [0u8; 8];
             if self.is_little_endian {
@@ -355,7 +353,6 @@ impl ElemAttr {
             (ElemType::Float, _) => write!(buf, "{:?}", f64::from_bits(int())).unwrap(),
             (ElemType::Char | ElemType::String, _) => quote(src, buf),
             (ElemType::PascalString, _) => {
-                // the first byte is the length
                 let (len, body) = src.split_first().map_or((0, src), |(&len, body)| (len as usize, body));
                 quote(&body[..std::cmp::min(len, body.len())], buf);
             }
@@ -425,7 +422,7 @@ impl ElemAttr {
 pub struct Unpacker {
     attrs: Vec<ElemAttr>,
     size: usize,
-    values: usize, // #values in a struct
+    values: usize,
 }
 
 impl Unpacker {
@@ -496,7 +493,6 @@ fn test_unpack() {
         }};
     }
 
-    // integers
     test!("<b", b"\xfe", "-2");
     test!("<B", b"\xfe", "254");
     test!("<h", b"\xfe\xff", "-2");
@@ -511,7 +507,6 @@ fn test_unpack() {
     test!("<?", b"\x00", "false");
     test!("<?", b"\x02", "true");
 
-    // floats
     test!("<e", b"\x00\x3c", "1.0");
     test!(">e", b"\x3c\x00", "1.0");
     test!("<e", b"\xff\x7b", "65504.0");
@@ -522,24 +517,20 @@ fn test_unpack() {
     test!(">d", b"\x40\x0c\x00\x00\x00\x00\x00\x00", "3.5");
     test!("<d", b"\x00\x00\x00\x00\x00\x00\x00\x80", "-0.0");
 
-    // chars and strings
     test!("<c", b"a", r#""a""#);
     test!("<c", b"\"", r#""\"""#);
     test!("<4s", b"a\\\x00\xff", r#""a\\\x00\xff""#);
     test!("<4p", b"\x02abc", r#""ab""#);
     test!("<4p", b"\x09abc", r#""abc""#);
 
-    // pad bytes are skipped
     test!("<bxxb", b"\x01\x02\x03\x04", "1 4");
 
-    // multiple structs
     test!("<bh", b"", "");
     test!("<bh", b"\x01\x02\x00\x03\x04\x00", "1 2 3 4");
 }
 
 #[test]
 fn test_unpack_err() {
-    // no value or zero-sized
     assert!(Unpacker::new("<").is_err());
     assert!(Unpacker::new("<4x").is_err());
     assert!(Unpacker::new("<0s").is_err());
@@ -550,7 +541,6 @@ fn test_unpack_err() {
     assert!(Unpacker::new("<N").is_err());
     assert!(Unpacker::new("<P").is_err());
 
-    // not a multiple of the struct size
     let unpacker = Unpacker::new("<bh").unwrap();
     assert!(unpacker.unpack(b"\x01\x02", &mut Vec::new()).is_err());
     assert!(unpacker.unpack(b"\x01\x02\x00\x03", &mut Vec::new()).is_err());
@@ -567,7 +557,6 @@ fn test_pack() {
         }};
     }
 
-    // integers
     test!("<b", b"-2", b"\xfe");
     test!("<B", b"254", b"\xfe");
     test!("<h", b"-2", b"\xfe\xff");
@@ -581,7 +570,7 @@ fn test_pack() {
     test!("<?", b"false", b"\x00");
     test!("<?", b"true", b"\x01");
 
-    // floats; half-precision values are rounded to the nearest, ties to even
+    // half-precision values are rounded to the nearest, ties to even
     test!("<e", b"1.0", b"\x00\x3c");
     test!(">e", b"1", b"\x3c\x00");
     test!("<e", b"1.00048828125", b"\x00\x3c");
@@ -595,7 +584,6 @@ fn test_pack() {
     test!(">d", b"3.5", b"\x40\x0c\x00\x00\x00\x00\x00\x00");
     test!("<d", b"-0.0", b"\x00\x00\x00\x00\x00\x00\x00\x80");
 
-    // chars and strings; shorter strings are padded with zeros
     test!("<c", br#""a""#, b"a");
     test!("<c", br#""\"""#, b"\"");
     test!("<4s", br#""a\\\x00\xff""#, b"a\\\x00\xff");
@@ -603,10 +591,8 @@ fn test_pack() {
     test!("<4s", br#""a|b ""#, b"a|b ");
     test!("<4p", br#""ab""#, b"\x02ab\x00");
 
-    // pad bytes are filled with zeros
     test!("<bxxb", b"1 4", b"\x01\x00\x00\x04");
 
-    // multiple structs, followed by a mosaic
     test!("<bh", b"", b"");
     test!("<bh", b"1 2 3 4", b"\x01\x02\x00\x03\x04\x00");
     test!("<bh", b"  1  2 ", b"\x01\x02\x00");
@@ -622,7 +608,6 @@ fn test_pack_err() {
         }};
     }
 
-    // out of range or malformed numbers
     test!("<b", b"128");
     test!("<b", b"-129");
     test!("<B", b"-1");
@@ -634,19 +619,16 @@ fn test_pack_err() {
     test!("<?", b"1");
     test!("<f", b"abc");
 
-    // strings not fitting in
     test!("<c", b"a");
     test!("<c", br#""ab""#);
     test!("<4s", br#""abcde""#);
     test!("<4p", br#""abcd""#);
 
-    // malformed strings
     test!("<4s", br#""ab"#);
     test!("<4s", br#""a\q""#);
     test!("<4s", br#""a\x4""#);
     test!("<4s", br#""ab"c"#);
 
-    // not a multiple of the number of values in the struct
     test!("<bh", b"1");
     test!("<bh", b"1 2 3");
 }
