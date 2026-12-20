@@ -94,21 +94,15 @@ pub struct PatchDrain {
 }
 
 impl PatchDrain {
-    pub fn new(
-        patch: Box<dyn SegmentStream>,
-        original: Box<dyn ByteStream>,
-        command: &str,
-        out_format: &InoutFormat,
-        patch_format: &InoutFormat,
-    ) -> Result<Self> {
+    pub fn new(patch: Box<dyn SegmentStream>, original: Box<dyn ByteStream>, command: &str, format: &InoutFormat) -> Result<Self> {
         let mut pipe = BashPipe::new(command)?;
         let writer = pipe.spawn_writer()?;
-        let formatter = TextFormatter::new(out_format, (0, 0));
+        let formatter = TextFormatter::new(format, (0, 0));
 
         let thread = std::thread::spawn(move || feed_patch(patch, formatter, writer));
 
         let reader = pipe.spawn_reader()?;
-        let patch = PatchStream::new(original, Box::new(reader), patch_format)?;
+        let patch = PatchStream::new(original, Box::new(reader), format)?;
 
         Ok(PatchDrain {
             patch,

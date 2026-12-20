@@ -300,6 +300,9 @@ impl Pipeline {
         if !out_format.is_formattable() {
             return Err(unsupported("output", &out_format));
         }
+        if m.patch_back.is_some() && out_format.is_gapless() {
+            return Err(anyhow!("--patch-back requires an output format with offset and length."));
+        }
 
         // background byte
         let filler = match m.filler {
@@ -441,13 +444,7 @@ impl Pipeline {
                     (cache, NodeInstance::Byte(next))
                 }
                 (PatchBack(command), NodeInstance::Segment(prev)) => {
-                    let next = Box::new(PatchDrain::new(
-                        prev,
-                        cache.unwrap(),
-                        command,
-                        &self.out_format,
-                        &self.patch_format,
-                    )?);
+                    let next = Box::new(PatchDrain::new(prev, cache.unwrap(), command, &self.out_format)?);
                     (None, NodeInstance::Byte(next))
                 }
                 (next, _) => return Err(anyhow!("unallowed node {:?} found after (internal error)", next)),
@@ -575,6 +572,11 @@ mod tests {
             [b"0000 0004 | 1 -2 | ....\n0004 0004 | 3 4\n".as_slice()],
             b"\x01\x00\xfe\xff\x03\x00\x04\x00"
         );
+        test!(
+            "nd --out-format=x,x,<h --width=2 --patch-back=cat",
+            [b"\x01\x02\x03\x04".as_slice()],
+            b"\x01\x02\x03\x04"
+        );
     }
 
     #[test]
@@ -597,6 +599,8 @@ mod tests {
         test!("nd --out-format=@x");
         test!("nd --out-format=<h,x,x");
         test!("nd --in-format=x,x,<n");
+        test!("nd --out-format=b --patch-back=cat");
+        test!("nd --out-format=n,n,x --patch-back=cat");
     }
 }
 

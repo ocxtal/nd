@@ -437,7 +437,7 @@ $ cat dump_0.txt
 
 #### -P, --patch-back CMD
 
-It formats slices sorted by their (start position, end position) to the `--out-format` and feeds them to the stdin of `CMD`. The stdout of the `CMD` is interpreted as a patch to the output byte stream of Stage 2.
+It formats slices sorted by their (start position, end position) to the `--out-format` and feeds them to the stdin of `CMD`. The stdout of the `CMD` is interpreted as a patch in the same format to the output byte stream of Stage 2. The format must have the offset and length columns.
 
 ```console
 $ nd --find "6f" quick.txt | awk '{ printf "%s %s | 4f 4f\n", $1, $2 }'
